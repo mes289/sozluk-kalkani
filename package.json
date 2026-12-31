@@ -1,0 +1,26 @@
+{
+  "name": "sozluk-kalkani",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "SözlükKalkanı — İmza atmadan önce neye onay verdiğini 3 saniyede gör.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node --test src/engine/analyzer.test.js"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "tesseract.js": "^7.0.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.7",
+    "@vitejs/plugin-react": "^4.5.0",
+    "tailwindcss": "^4.1.7",
+    "vite": "^6.3.5"
+  }
+}
