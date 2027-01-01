@@ -1,94 +1,189 @@
-import { Lock, RotateCcw, Copy, Check, Download } from 'lucide-react';
+import {
+  RotateCcw,
+  Moon,
+  Sun,
+  Palette,
+  Archive,
+  GitCompare,
+  Presentation,
+  Search,
+} from 'lucide-react';
 import Logo from './Logo';
 
 /**
- * Üst Başlık Çubuğu — Sakin ghost/outline aksiyonlar, yumuşak kontrast
+ * Sade, Ferah ve Jargonsuz Üst Bar
+ * - Yeni geometrik SVG logo
+ * - Hızlı Ctrl+K Komut Paleti, Sunum Modu, Karşılaştırma, Siyah/Beyaz, Tema, Kasa, Temizle
  */
 export default function Header({
-  hasResult,
+  onGoHome,
   onClear,
-  onCopyReport,
-  onDownloadMarkdown,
-  reportCopied,
+  themeMode,
+  onToggleThemeMode,
+  onOpenThemeDrawer,
+  onOpenVaultDrawer,
+  onOpenCommandPalette,
+  vaultCount,
+  redLineCount,
+  compareMode,
+  onToggleCompareMode,
+  presentationMode,
+  onTogglePresentationMode,
 }) {
   return (
-    <header className="shrink-0 h-16 px-5 bg-[#11161F] border-b border-[#232C3B] flex items-center justify-between gap-4 overflow-hidden">
-      {/* Sol: Marka ve Slogan */}
-      <div className="flex items-center gap-3 min-w-0 flex-1">
-        <Logo className="w-9 h-9 shrink-0" />
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <h1 className="text-[15px] font-semibold tracking-tight text-[#E2E8F0] leading-none shrink-0">
-              Sözlük<span className="text-[#7AA2C9]">Kalkanı</span>
-            </h1>
-            <span className="hidden lg:inline-flex items-center px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wider rounded bg-[#151B24] text-[#7E8A9B] border border-[#232C3B] shrink-0">
-              MVP
-            </span>
+    <header
+      className="shrink-0 h-15 px-4 lg:px-5 border-b flex items-center justify-between gap-3 overflow-hidden"
+      style={{
+        backgroundColor: 'var(--sk-surface-2)',
+        borderColor: 'var(--sk-border)',
+      }}
+    >
+      {/* Sol: Erişilebilir Ana Menü Butonu (Marka & Sade Alt Satır) */}
+      <div className="flex items-center min-w-0 flex-1">
+        <button
+          type="button"
+          onClick={onGoHome || onClear}
+          title="Ana ekrana dön (kayıtlı kasa verileriniz korunur)"
+          aria-label="LexDetectors ana ekrana dön"
+          className="group flex items-center gap-3 min-w-0 rounded-md px-1.5 py-1 -ml-1.5 text-left transition-colors cursor-pointer hover:bg-[var(--sk-hover)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sk-accent-soft)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--sk-surface-2)]"
+        >
+          <Logo className="w-8 h-8 shrink-0" />
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h1
+                className="text-[15.5px] font-semibold tracking-tight leading-none truncate"
+                style={{ color: 'var(--sk-text-strong)' }}
+              >
+                LexDetectors
+              </h1>
+              {presentationMode && (
+                <span
+                  className="text-[11px] font-medium shrink-0"
+                  style={{ color: 'var(--sk-green)' }}
+                >
+                  · Sunum
+                </span>
+              )}
+            </div>
+            <p className="text-[11.5px] truncate mt-0.5" style={{ color: 'var(--sk-muted)' }}>
+              Sözleşme, fatura ve izin metinlerinde ön kontrol
+            </p>
           </div>
-          <p className="text-xs text-[#7E8A9B] truncate mt-0.5">
-            İmza atmadan önce neye onay verdiğini 3 saniyede gör.
-          </p>
-        </div>
+        </button>
       </div>
 
-      {/* Sağ: Sade Ghost / Outline Aksiyonlar */}
-      <div className="flex items-center gap-2 shrink-0">
-        <div
-          className="hidden xl:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-transparent border border-[#232C3B] text-xs text-[#8B95A5] max-w-[210px]"
-          title="Metinler tarayıcında işlenir, dış sunucuya gönderilmez."
-        >
-          <Lock className="w-3.5 h-3.5 text-[#5FB38B] shrink-0" />
-          <span className="truncate">Tarayıcıda Yerel Çalışır</span>
-        </div>
+      {/* Sağ: Sade ve Sakin Kontroller */}
+      <div className="flex items-center gap-1 shrink-0">
+        {!presentationMode && (
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            title="Hızlı arama (Ctrl+K)"
+            aria-label="Hızlı arama"
+            className="p-2 rounded-md text-xs cursor-pointer transition-colors hover:bg-[var(--sk-hover)]"
+            style={{ color: 'var(--sk-muted)' }}
+          >
+            <Search className="w-4 h-4 shrink-0" />
+          </button>
+        )}
 
+        {/* Sunum Modu Anahtarı */}
         <button
           type="button"
-          onClick={onClear}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#A8B3C2] bg-transparent hover:bg-[#1A2230] border border-[#232C3B] hover:border-[#303C50] transition-colors cursor-pointer whitespace-nowrap"
+          onClick={onTogglePresentationMode}
+          aria-pressed={presentationMode}
+          title="Sade görünüm: ikincil düğmeleri gizler"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap transition-colors hover:bg-[var(--sk-hover)]"
+          style={{
+            color: presentationMode ? 'var(--sk-green)' : 'var(--sk-muted)',
+          }}
         >
-          <RotateCcw className="w-3.5 h-3.5 text-[#7E8A9B] shrink-0" />
-          <span>Örnek Temizle</span>
+          <Presentation className="w-3.5 h-3.5 shrink-0" />
+          <span className="hidden sm:inline">
+            {presentationMode ? 'Sunumu Kapat' : 'Sunum'}
+          </span>
         </button>
 
+        {!presentationMode && (
+          <button
+            type="button"
+            onClick={onToggleCompareMode}
+            aria-pressed={compareMode}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap transition-colors hover:bg-[var(--sk-hover)]"
+            style={{
+              color: compareMode ? 'var(--sk-text-strong)' : 'var(--sk-muted)',
+              backgroundColor: compareMode ? 'var(--sk-hover)' : 'transparent',
+            }}
+          >
+            <GitCompare className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden md:inline">
+              {compareMode ? 'İncelemeye Dön' : 'Karşılaştır'}
+            </span>
+          </button>
+        )}
+
+        <div className="h-4 w-px mx-1" style={{ backgroundColor: 'var(--sk-border)' }} />
+
+        {/* Hızlı Siyah / Beyaz Geçişi */}
         <button
           type="button"
-          onClick={onCopyReport}
-          disabled={!hasResult}
-          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
-            !hasResult
-              ? 'bg-transparent text-[#556070] border-[#1E2633] cursor-not-allowed'
-              : reportCopied
-              ? 'bg-[#5FB38B]/10 text-[#5FB38B] border-[#5FB38B]/30 cursor-pointer'
-              : 'bg-transparent hover:bg-[#1A2230] text-[#D6DCE5] border-[#232C3B] hover:border-[#344257] cursor-pointer'
-          }`}
+          onClick={onToggleThemeMode}
+          title={themeMode === 'dark' ? 'Açık (Beyaz) Görünüme Geç' : 'Koyu (Siyah) Görünüme Geç'}
+          aria-label={themeMode === 'dark' ? 'Açık görünüme geç' : 'Koyu görünüme geç'}
+          className="p-2 rounded-md cursor-pointer transition-colors hover:bg-[var(--sk-hover)]"
+          style={{ color: 'var(--sk-muted)' }}
         >
-          {reportCopied ? (
-            <>
-              <Check className="w-3.5 h-3.5 text-[#5FB38B] shrink-0" />
-              <span>Kopyalandı</span>
-            </>
+          {themeMode === 'dark' ? (
+            <Sun className="w-4 h-4" />
           ) : (
-            <>
-              <Copy className="w-3.5 h-3.5 text-[#7AA2C9] shrink-0" />
-              <span>Raporu Kopyala</span>
-            </>
+            <Moon className="w-4 h-4" />
           )}
         </button>
 
-        <button
-          type="button"
-          onClick={onDownloadMarkdown}
-          disabled={!hasResult}
-          title="Raporu Markdown (.md) dosyası olarak indir"
-          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors whitespace-nowrap ${
-            !hasResult
-              ? 'bg-transparent text-[#556070] border-[#1E2633] cursor-not-allowed'
-              : 'bg-transparent hover:bg-[#1A2230] text-[#A8B3C2] hover:text-[#D6DCE5] border-[#232C3B] hover:border-[#344257] cursor-pointer'
-          }`}
-        >
-          <Download className="w-3.5 h-3.5 text-[#7E8A9B] shrink-0" />
-          <span className="hidden sm:inline">Markdown İndir</span>
-        </button>
+        {!presentationMode && (
+          <>
+            <button
+              type="button"
+              onClick={onOpenThemeDrawer}
+              title="Görünüm ve okuma ayarları"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap transition-colors hover:bg-[var(--sk-hover)]"
+              style={{ color: 'var(--sk-muted)' }}
+            >
+              <Palette className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden lg:inline">Görünüm</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenVaultDrawer}
+              title="Kayıtlı belgeler, kırmızı çizgiler ve yedek"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap transition-colors hover:bg-[var(--sk-hover)]"
+              style={{ color: 'var(--sk-text-strong)' }}
+            >
+              <Archive className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--sk-muted)' }} />
+              <span className="hidden lg:inline">Kasa</span>
+              {vaultCount > 0 && (
+                <span
+                  className="text-[11px] font-mono-tabular"
+                  style={{ color: 'var(--sk-muted)' }}
+                >
+                  ({vaultCount})
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={onClear}
+              title="Ekranı temizle"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium cursor-pointer whitespace-nowrap transition-colors hover:bg-[var(--sk-hover)]"
+              style={{ color: 'var(--sk-muted)' }}
+            >
+              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Temizle</span>
+            </button>
+          </>
+        )}
       </div>
     </header>
   );

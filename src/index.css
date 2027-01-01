@@ -1,8 +1,13 @@
 @import "tailwindcss";
+@import "./styles/theme.css";
 
 @layer base {
   :root {
     color-scheme: dark;
+  }
+
+  :root[data-theme="light"] {
+    color-scheme: light;
   }
 
   html,
@@ -11,9 +16,9 @@
     height: 100%;
     margin: 0;
     padding: 0;
-    background-color: #0E1117;
-    color: #D6DCE5;
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background-color: var(--sk-bg);
+    color: var(--sk-text);
+    font-family: var(--sk-font);
   }
 }
 
@@ -22,23 +27,23 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Sakin koyu kaydırma çubuğu */
+/* Tema duyarlı kaydırma çubuğu */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #0E1117;
+  background: var(--sk-bg);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #232C3B;
+  background: var(--sk-border);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #303C50;
+  background: var(--sk-border-strong);
 }
 
 @keyframes slideDownFade {

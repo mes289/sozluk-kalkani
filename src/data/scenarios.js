@@ -1,7 +1,7 @@
 /**
- * SözlükKalkanı — Hazır Demo Senaryoları
- * - PRIMARY_SCENARIOS: Üst şeritteki 3 ana senaryo
- * - EXTRA_SCENARIOS: "Diğer Senaryolar ▾" açılır menüsündeki 4 ek senaryo (Riskli / Temiz rozetli)
+ * SözlükKalkanı — Hazır Demo Senaryoları (Tüm Alan Profilleriyle Uyumlu)
+ * - PRIMARY_SCENARIOS: Varsayılan Sözleşme & Kira 3 ana senaryo
+ * - EXTRA_SCENARIOS: Diğer alan profilleri için gerçekçi örnek metinler + Temiz Sözleşme
  */
 
 export const PRIMARY_SCENARIOS = [
@@ -11,6 +11,7 @@ export const PRIMARY_SCENARIOS = [
     shortLabel: 'Ev Kiralama',
     icon: 'Home',
     badge: 'Riskli',
+    profileId: 'contract_rent',
     description: 'Kira kontratı, erken çıkış cezası ve yıllık artış maddesi',
     text: `KONUT KİRA SÖZLEŞMESİ (ÖZET KESİT)
 
@@ -28,6 +29,7 @@ Madde 4 - Sözleşmenin Uzaması ve İhbar: Kiracı, kira süresinin bitiminden 
     shortLabel: 'Spor Salonu',
     icon: 'Dumbbell',
     badge: 'Riskli',
+    profileId: 'contract_rent',
     description: '12 ay taahhüt, otomatik yenileme ve tek taraflı fiyat güncellemesi',
     text: `SPOR SALONU ÜYELİK VE ABONELİK SÖZLEŞMESİ
 
@@ -45,6 +47,7 @@ Madde 4 - Fiyat Değişikliği: İşletme, operasyonel maliyetlerdeki artışlar
     shortLabel: 'Mobil Gizlilik',
     icon: 'Smartphone',
     badge: 'Riskli',
+    profileId: 'digital_darkpattern',
     description: 'Üçüncü taraf veri paylaşımı, konum/rehber erişimi ve hesap silme',
     text: `MOBİL UYGULAMA KULLANIM KOŞULLARI VE GİZLİLİK POLİTİKASI
 
@@ -60,11 +63,60 @@ Madde 4 - Hesap Silme ve Saklama: Kullanıcı hesabını silse dahi, toplanan ve
 
 export const EXTRA_SCENARIOS = [
   {
+    id: 'telecom_bill',
+    label: 'İnternet Faturası & Kampanya',
+    shortLabel: 'İnternet Faturası',
+    icon: 'Receipt',
+    badge: 'Riskli',
+    profileId: 'billing_cost',
+    description: 'Açılış ücreti, kampanya bozulma farkı ve tek taraflı tarife artışı',
+    text: `EV İNTERNETİ VE KAMPANYA TAAHHÜTNAMESİ
+
+Madde 1 - Tarife ve Kurulum: İşbu abonelik 01.03.2026 tarihinden itibaren 12 ay taahhüt sürelidir. İlk 3 ay indirimli aylık 490 TL, sonraki aylar 790 TL olup ilk faturaya 950 TL kurulum bedeli yansıtılır.
+
+Madde 2 - Kampanya Bozulma Bedeli: Abone taahhüt süresi dolmadan hattını iptal ettirirse, kampanya bozulma bedeli kapsamında sağlanan indirimlerin tamamı geri tahsil edilir ve kalan ayların yarısı kadar cayma bedeli yansıtılır.
+
+Madde 3 - Tarife Güncelleme ve Yenileme: İşletme standart tarife listesini haber vermeden güncelleme hakkını saklı tutar. Süre bitiminden 15 gün önce yazılı bildirim yapılmazsa abonelik 1 yıl daha kendiliğinden uzar; ancak ilgili yönetmelik gereği 30 gün önce talep iletilmelidir.`,
+  },
+  {
+    id: 'work_intern',
+    label: 'İş & Staj Sözleşmesi',
+    shortLabel: 'İş / Staj',
+    icon: 'Briefcase',
+    badge: 'Riskli',
+    profileId: 'work_edu',
+    description: 'Rekabet yasağı, mesai dışı fikri mülkiyet devri ve eğitim tazminatı',
+    text: `İŞ VE UZUN DÖNEM STAJ SÖZLEŞMESİ (ÖZET)
+
+Madde 1 - Görev ve Süre: Çalışan, 01.04.2026 itibarıyla 12 ay taahhüt ile görev yapar ve şirket politikası ile ek protokol hükümlerine uymakla yükümlüdür.
+
+Madde 2 - Fikri Mülkiyet Devri: Çalışanın sözleşme süresince görev saatlerinde veya mesai dışı ürettiği tüm yazılım, tasarım ve fikri mülkiyet hakları süresiz olarak şirkete aittir ve devredilmiş sayılır.
+
+Madde 3 - Rekabet Yasağı ve Eğitim Tazminatı: Çalışan işten ayrıldıktan sonra 2 yıl boyunca rekabet yasağı kapsamında rakip firmalarda çalışamaz. Süre dolmadan ayrılması halinde 45.000 TL tutarında eğitim tazminatı tahsil edilir ve uyuşmazlıklarda tek yetkili mahkeme İstanbul mahkemeleridir.`,
+  },
+  {
+    id: 'dark_pattern_saas',
+    label: 'Ücretsiz Deneme & AI SaaS',
+    shortLabel: 'Deneme & AI SaaS',
+    icon: 'ShieldAlert',
+    badge: 'Riskli',
+    profileId: 'digital_darkpattern',
+    description: 'Ücretsiz deneme → otomatik yıllık çekim, önceden seçili sigorta ve AI eğitimi',
+    text: `DİJİTAL ABONELİK VE YAPAY ZEKÂ HİZMET ŞARTLARI
+
+Madde 1 - Ücretsiz Deneme ve Otomatik Tahsilat: 7 günlük ücretsiz deneme süresi bitiminde en az 24 saat önce iptal edilmezse kartınızdan otomatik olarak yıllık 3.600 TL ücret tahsil edilir ve ödenen bedel iade edilmez.
+
+Madde 2 - Ek Paket: Ödeme ekranında önceden seçili ek koruma sigortası varsayılan olarak aktif gelir; iptal edilmediği takdirde her yıl otomatik olarak yenilenir.
+
+Madde 3 - Yapay Zekâ ve Veri Kullanımı: Platforma yüklediğiniz belge ve içerikler yapay zekâ modellerinin eğitimi için işlenebilir; şirket kullanım şartlarını in our sole discretion without prior notice değiştirebilir ve uyuşmazlıklarda binding arbitration uygulanır.`,
+  },
+  {
     id: 'course',
     label: 'Kurs / Eğitim Kaydı',
     shortLabel: 'Kurs / Eğitim',
     icon: 'GraduationCap',
     badge: 'Riskli',
+    profileId: 'work_edu',
     description: 'Erken bırakmada ücretin yanması, devamsızlık ve müfredat değişikliği',
     text: `EĞİTİM VE KURS KAYIT SÖZLEŞMESİ
 
@@ -80,6 +132,7 @@ Madde 3 - Müfredat ve Saat Değişikliği: Kurum, önceden bildirimde bulunmaks
     shortLabel: 'Kredi / Taksit',
     icon: 'CreditCard',
     badge: 'Riskli',
+    profileId: 'billing_cost',
     description: 'Erken kapama masrafı, gecikme faizi ve ek sigorta/paket yükümlülüğü',
     text: `TAKSİTLİ ALIŞVERİŞ VE FİNANSMAN SÖZLEŞMESİ
 
@@ -95,6 +148,7 @@ Madde 3 - Ek Sigorta ve Paket: Finansman kapsamında tanımlanan ek koruma sigor
     shortLabel: 'E-Ticaret İade',
     icon: 'ShoppingBag',
     badge: 'Riskli',
+    profileId: 'digital_darkpattern',
     description: 'Açılmış kutu istisnası, kargo gecikmesi ve tek taraflı sipariş iptali',
     text: `MESAFELİ SATIŞ VE İADE KOŞULLARI
 
@@ -110,7 +164,8 @@ Madde 3 - Pazarlama Paylaşımı: Alıcının sipariş sırasında paylaştığ�
     shortLabel: 'Temiz Sözleşme',
     icon: 'ShieldCheck',
     badge: 'Temiz',
-    description: '0 Kırmızı / 0 Sarı / Düşük Risk çıktısını kanıtlayan şeffaf metin',
+    profileId: 'contract_rent',
+    description: 'Riskli madde yok • Şeffaf metin',
     text: `ŞEFFAF VE DENGELİ HİZMET ABONELİK SÖZLEŞMESİ
 
 Madde 1 - Sabit Fiyat: Aylık hizmet bedeli 299 TL olup 12 ay boyunca sabit fiyat garantisi altındadır; kayıt ücreti alınmaz ve dönem içinde ücret değiştirilemez.
@@ -130,3 +185,9 @@ Madde 6 - Uyuşmazlık: Anlaşmazlık halinde kullanıcının Tüketici Hakem He
 // Geriye dönük uyumluluk için tüm senaryolar
 export const SCENARIOS = PRIMARY_SCENARIOS;
 export const ALL_SCENARIOS = [...PRIMARY_SCENARIOS, ...EXTRA_SCENARIOS];
+
+export function getScenariosForProfile(profileScenarioIds = ['rent', 'gym', 'privacy']) {
+  const byId = new Map(ALL_SCENARIOS.map((s) => [s.id, s]));
+  const picked = profileScenarioIds.map((id) => byId.get(id)).filter(Boolean);
+  return picked.length > 0 ? picked : PRIMARY_SCENARIOS;
+}

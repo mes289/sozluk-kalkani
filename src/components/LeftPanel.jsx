@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Home,
   Dumbbell,
   Smartphone,
+  Receipt,
+  Briefcase,
+  ShieldAlert,
   GraduationCap,
   CreditCard,
   ShoppingBag,
@@ -11,101 +14,204 @@ import {
   ScanSearch,
   Edit3,
   Highlighter,
-  GitCompare,
+  Layers,
   AlertCircle,
-  ChevronDown,
   Image as ImageIcon,
   X,
+  Focus,
+  ChevronRight,
 } from 'lucide-react';
-import { PRIMARY_SCENARIOS, EXTRA_SCENARIOS } from '../data/scenarios';
-import DiffComparePanel from './DiffComparePanel';
+import { getScenariosForProfile } from '../data/scenarios';
+import { DOMAIN_PROFILES, getDomainProfile } from '../engine/domainProfiles';
+import MultiFileOcrPanel from './MultiFileOcrPanel';
+import { USER_DECISIONS } from '../utils/decisionStorage';
 
 const ICON_MAP = {
   Home,
   Dumbbell,
   Smartphone,
+  Receipt,
+  Briefcase,
+  ShieldAlert,
   GraduationCap,
   CreditCard,
   ShoppingBag,
   ShieldCheck,
 };
 
-function HighlightedPreview({ text, highlights, onHighlightClick }) {
+const DECISION_SHORT_MAP = Object.fromEntries(USER_DECISIONS.map((d) => [d.id, d]));
+
+/**
+ * Satır Numaralı, Erişilebilir ve Odak Karartmalı (Spotlight) İşaretli Metin
+ * - Yalnızca renge bağlı kalmaz (alt çizgi stili: düz/kesikli/noktalı + karar etiketi)
+ * - Spotlight modu açıkken odaklanan satır dışındaki satırlar hafif soluklaşır
+ */
+function HighlightedPreview({
+  text,
+  highlights,
+  focusedEvidence,
+  onHighlightClick,
+  decisionMap = {},
+  spotlightMode = false,
+}) {
   if (!text) {
     return (
-      <div className="h-full flex items-center justify-center text-sm text-[#6E7889]">
-        Önizlenecek sözleşme metni bulunmuyor.
+      <div
+        className="h-full flex items-center justify-center text-sm"
+        style={{ color: 'var(--sk-dim)' }}
+      >
+        Önizlenecek belge metni bulunmuyor.
       </div>
     );
   }
 
-  if (!highlights || highlights.length === 0) {
-    return (
-      <div className="whitespace-pre-wrap text-sm leading-relaxed text-[#B8C2D0]">{text}</div>
-    );
-  }
+  const lines = text.split('\n');
+  let charCursor = 0;
+  const hasSpotlightTarget = Boolean(spotlightMode && focusedEvidence?.lineNumber);
 
-  const sorted = [...highlights].sort((a, b) => a.start - b.start);
-  const nodes = [];
-  let lastIndex = 0;
+  return (
+    <div className="space-y-2 text-[14.5px] leading-7">
+      {lines.map((lineText, idx) => {
+        const lineNum = idx + 1;
+        const lineStart = charCursor;
+        const lineEnd = lineStart + lineText.length;
+        charCursor = lineEnd + 1;
 
-  sorted.forEach((h, idx) => {
-    if (h.start > lastIndex) {
-      nodes.push(
-        <span key={`plain-${idx}`} className="text-[#B8C2D0]">
-          {text.slice(lastIndex, h.start)}
-        </span>
-      );
-    }
+        const lineHighlights = (highlights || [])
+          .filter((h) => h.end > lineStart && h.start < lineEnd)
+          .sort((a, b) => a.start - b.start);
 
-    const segmentStart = Math.max(h.start, lastIndex);
-    if (h.end > segmentStart) {
-      const isHigh = h.severity === 'high';
-      const isSafe = h.severity === 'safe';
-      nodes.push(
-        <mark
-          key={`hl-${idx}`}
-          role={h.findingId ? 'button' : undefined}
-          tabIndex={h.findingId ? 0 : undefined}
-          title={h.findingId ? 'Sağ paneldeki ilgili karta git' : undefined}
-          onClick={() => h.findingId && onHighlightClick?.(h.findingId)}
-          onKeyDown={(e) => {
-            if (h.findingId && (e.key === 'Enter' || e.key === ' ')) {
-              e.preventDefault();
-              onHighlightClick?.(h.findingId);
-            }
-          }}
-          className={`rounded px-1 py-0.5 transition-all ${
-            h.findingId ? 'cursor-pointer hover:brightness-125' : ''
-          } ${
-            isHigh
-              ? 'bg-[#E06C75]/10 text-[#E8B4B8] border-b border-[#E06C75]/70'
-              : isSafe
-              ? 'bg-[#5FB38B]/10 text-[#A8D5BE] border-b border-[#5FB38B]/60'
-              : 'bg-[#D6A84F]/10 text-[#E4CFA0] border-b border-[#D6A84F]/70'
-          }`}
-        >
-          {text.slice(segmentStart, h.end)}
-        </mark>
-      );
-      lastIndex = h.end;
-    }
-  });
+        const isLineFocused = focusedEvidence && focusedEvidence.lineNumber === lineNum;
+        const isDimmed =
+          (hasSpotlightTarget && !isLineFocused) ||
+          (spotlightMode && !hasSpotlightTarget && lineHighlights.length === 0 && lineText.trim().length > 0);
 
-  if (lastIndex < text.length) {
-    nodes.push(
-      <span key="plain-end" className="text-[#B8C2D0]">
-        {text.slice(lastIndex)}
-      </span>
-    );
-  }
+        const segments = [];
+        let segCursor = lineStart;
 
-  return <div className="whitespace-pre-wrap text-sm leading-7">{nodes}</div>;
+        lineHighlights.forEach((h, hIdx) => {
+          const hs = Math.max(h.start, segCursor);
+          const he = Math.min(h.end, lineEnd);
+
+          if (hs > segCursor) {
+            segments.push(
+              <span key={`p-${hIdx}`} style={{ color: 'var(--sk-text)' }}>
+                {text.slice(segCursor, hs)}
+              </span>
+            );
+          }
+
+          if (he > hs) {
+            const isHigh = h.severity === 'high';
+            const isSafe = h.severity === 'safe';
+            const isMarkFocused =
+              focusedEvidence &&
+              ((focusedEvidence.findingId && focusedEvidence.findingId === h.findingId) ||
+                focusedEvidence.start === h.start);
+
+            const decisionObj = h.findingId ? DECISION_SHORT_MAP[decisionMap[h.findingId]] : null;
+
+            segments.push(
+              <mark
+                key={`m-${hIdx}`}
+                data-evidence-start={h.start}
+                data-evidence-finding={h.findingId || ''}
+                role={h.findingId ? 'button' : undefined}
+                tabIndex={h.findingId ? 0 : undefined}
+                title={h.findingId ? 'Sağdaki açıklamasına git' : undefined}
+                onClick={() => h.findingId && onHighlightClick?.(h.findingId)}
+                onKeyDown={(e) => {
+                  if (h.findingId && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault();
+                    onHighlightClick?.(h.findingId);
+                  }
+                }}
+                className={`rounded px-1 py-0.5 transition-all ${
+                  h.findingId ? 'cursor-pointer hover:brightness-110' : ''
+                } ${isMarkFocused ? 'sk-evidence-pulse' : ''}`}
+                style={{
+                  backgroundColor: isHigh
+                    ? 'var(--sk-red-bg)'
+                    : isSafe
+                    ? 'var(--sk-green-bg)'
+                    : 'var(--sk-amber-bg)',
+                  borderBottom: `2px ${isHigh ? 'solid' : isSafe ? 'dotted' : 'dashed'} ${
+                    isHigh
+                      ? 'var(--sk-red)'
+                      : isSafe
+                      ? 'var(--sk-green)'
+                      : 'var(--sk-amber)'
+                  }`,
+                  color: 'var(--sk-text-strong)',
+                }}
+              >
+                {text.slice(hs, he)}
+                {decisionObj && (
+                  <span
+                    className="ml-1.5 inline-block px-1.5 py-0 rounded text-[10px] font-semibold align-middle"
+                    style={{
+                      backgroundColor:
+                        decisionObj.tone === 'green'
+                          ? 'var(--sk-green)'
+                          : decisionObj.tone === 'amber'
+                          ? 'var(--sk-amber)'
+                          : 'var(--sk-red)',
+                      color: '#ffffff',
+                    }}
+                  >
+                    {decisionObj.short}
+                  </span>
+                )}
+              </mark>
+            );
+            segCursor = he;
+          }
+        });
+
+        if (segCursor < lineEnd) {
+          segments.push(
+            <span key="p-end" style={{ color: 'var(--sk-text)' }}>
+              {text.slice(segCursor, lineEnd)}
+            </span>
+          );
+        }
+
+        return (
+          <div
+            key={lineNum}
+            data-line-number={lineNum}
+            className={`flex items-start gap-3 px-2 py-0.5 rounded-md transition-all ${
+              isLineFocused ? 'sk-evidence-pulse' : ''
+            } ${isDimmed ? 'sk-spotlight-dim' : ''}`}
+            style={isLineFocused ? { backgroundColor: 'var(--sk-hover)' } : undefined}
+          >
+            <span
+              className="w-5 shrink-0 text-right font-mono-tabular text-[11px] select-none pt-1"
+              style={{ color: isLineFocused ? 'var(--sk-accent-soft)' : 'var(--sk-dim)' }}
+            >
+              {lineNum}
+            </span>
+            <div className="min-w-0 flex-1 whitespace-pre-wrap break-words">
+              {lineText.length === 0 ? '\u00A0' : segments}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
+/**
+ * Ultra Sade, Rehberli Sol Panel (%45):
+ * - 3 Adımlı Rehber Şerit: 1. Belgeyi Ekle → 2. Riskleri Gör → 3. Ne Yapacağını Seç
+ * - 4 Alan Profili Seçici + Seçili profile uygun 3 hızlı örnek hapı
+ * - Odak Karartma (Spotlight) anahtarı
+ */
 export default function LeftPanel({
   text,
   onTextChange,
+  domainProfileId = 'contract_rent',
+  onChangeDomainProfile,
   activeScenarioId,
   onSelectScenario,
   onScan,
@@ -113,11 +219,14 @@ export default function LeftPanel({
   viewMode,
   onViewModeChange,
   onHighlightClick,
+  focusedEvidence,
+  decisionMap = {},
+  presentationMode = false,
+  spotlightMode = false,
+  onToggleSpotlightMode,
 }) {
   const fileInputRef = useRef(null);
-  const dropdownRef = useRef(null);
   const [isDragging, setIsDragging] = useState(false);
-  const [dropdownOpen, setDropdownOpen] = useState(false);
   const [isReadingPdf, setIsReadingPdf] = useState(false);
   const [fileNotice, setFileNotice] = useState(null);
 
@@ -129,15 +238,19 @@ export default function LeftPanel({
     confidence: null,
   });
 
-  useEffect(() => {
-    const onDocClick = (e) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target)) {
-        setDropdownOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
-  }, []);
+  const activeProfile = useMemo(() => getDomainProfile(domainProfileId), [domainProfileId]);
+  const quickScenarios = useMemo(
+    () => getScenariosForProfile(activeProfile.scenarioIds),
+    [activeProfile]
+  );
+
+  // 3 Adımlı Rehber Akışı: hangi adımda olduğumuzu göster
+  const currentStep = useMemo(() => {
+    const decisionCount = Object.keys(decisionMap || {}).length;
+    if (result && !result.isEmpty && decisionCount > 0) return 3;
+    if (result && !result.isEmpty) return 2;
+    return 1;
+  }, [result, decisionMap]);
 
   useEffect(() => {
     return () => {
@@ -156,12 +269,12 @@ export default function LeftPanel({
     if (imagePreview?.url) URL.revokeObjectURL(imagePreview.url);
 
     const previewUrl = URL.createObjectURL(imgFile);
-    setImagePreview({ url: previewUrl, name: imgFile.name || 'Pano Ekran Görüntüsü' });
+    setImagePreview({ url: previewUrl, name: imgFile.name || 'Ekran Görüntüsü' });
     setFileNotice(null);
     setOcrState({
       running: true,
       progress: 8,
-      statusLabel: 'Görsel analiz için hazırlanıyor...',
+      statusLabel: 'Görsel okunuyor...',
       confidence: null,
     });
 
@@ -175,12 +288,12 @@ export default function LeftPanel({
         setOcrState({
           running: false,
           progress: 100,
-          statusLabel: 'OCR Tamamlandı',
+          statusLabel: 'Okuma Tamamlandı',
           confidence: res.confidence,
         });
         setFileNotice({
           type: 'info',
-          message: `Ekran görüntüsünden metin çıkarıldı (Güven: %${res.confidence}) ve tarandı.`,
+          message: `Görseldeki metin okundu (Doğruluk: %${res.confidence}) ve incelendi.`,
         });
         onTextChange(res.text, true);
       } else {
@@ -194,7 +307,7 @@ export default function LeftPanel({
           type: 'warning',
           message:
             res.errorMessage ||
-            'Metin otomatik okunamadı; ilgili satırları aşağıya yapıştırabilir veya hazır senaryoları kullanabilirsin.',
+            'Yazı otomatik okunamadı; ilgili satırları yapıştırabilir veya Fotoğraf & Belge sekmesinden kontrastı artırabilirsiniz.',
         });
       }
     } catch {
@@ -202,7 +315,7 @@ export default function LeftPanel({
       setFileNotice({
         type: 'warning',
         message:
-          'Metin otomatik okunamadı; ilgili satırları aşağıya yapıştırabilir veya hazır senaryoları kullanabilirsin.',
+          'Yazı otomatik okunamadı; metni yapıştırabilir veya hazır örnekleri kullanabilirsiniz.',
       });
     }
   };
@@ -240,7 +353,7 @@ export default function LeftPanel({
       setIsReadingPdf(true);
       setFileNotice({
         type: 'info',
-        message: `"${file.name}" PDF metin katmanı tarayıcıda okunuyor...`,
+        message: `"${file.name}" belgesi cihazınızda okunuyor...`,
       });
       try {
         const { extractTextFromPdf } = await import('../utils/pdfExtractor');
@@ -248,7 +361,7 @@ export default function LeftPanel({
         if (extracted.ok && extracted.text) {
           setFileNotice({
             type: 'info',
-            message: `"${file.name}" (${extracted.pageCount} sayfa) yerel olarak okundu ve tarandı.`,
+            message: `"${file.name}" (${extracted.pageCount} sayfa) okundu ve incelendi.`,
           });
           onTextChange(extracted.text, true);
         } else {
@@ -256,14 +369,13 @@ export default function LeftPanel({
             type: 'warning',
             message:
               extracted.errorMessage ||
-              'Tarayıcıda metin katmanı okunamadı, metni yapıştırabilir veya hazır senaryoları kullanabilirsiniz.',
+              'PDF içindeki yazı okunamadı; metni kopyalayıp yapıştırabilirsiniz.',
           });
         }
       } catch {
         setFileNotice({
           type: 'warning',
-          message:
-            'PDF metin katmanı okunamadı. Metni yapıştırabilir veya hazır senaryoları kullanabilirsiniz.',
+          message: 'PDF dosyası okunamadı. Metni yapıştırabilir veya hazır örnek seçebilirsiniz.',
         });
       } finally {
         setIsReadingPdf(false);
@@ -274,8 +386,7 @@ export default function LeftPanel({
     if (!nameLower.endsWith('.txt') && file.type !== 'text/plain') {
       setFileNotice({
         type: 'warning',
-        message:
-          'Desteklenen formatlar: .txt, .pdf, .png, .jpg, .jpeg, .webp. Diğer belgeler için metni yapıştırabilirsiniz.',
+        message: 'Desteklenen dosyalar: .txt, .pdf, .png, .jpg, .jpeg, .webp.',
       });
       return;
     }
@@ -285,15 +396,9 @@ export default function LeftPanel({
       const content = String(e.target?.result || '');
       setFileNotice({
         type: 'info',
-        message: `"${file.name}" yüklendi ve yerel olarak tarandı.`,
+        message: `"${file.name}" yüklendi ve incelendi.`,
       });
       onTextChange(content, true);
-    };
-    reader.onerror = () => {
-      setFileNotice({
-        type: 'warning',
-        message: 'Dosya okunurken bir hata oluştu. Metni doğrudan yapıştırabilirsiniz.',
-      });
     };
     reader.readAsText(file, 'UTF-8');
   };
@@ -301,268 +406,236 @@ export default function LeftPanel({
   const handleDrop = (e) => {
     e.preventDefault();
     setIsDragging(false);
-    const file = e.dataTransfer?.files?.[0];
-    handleFile(file);
+    const files = e.dataTransfer?.files;
+    if (files && files.length > 1) {
+      onViewModeChange('ocr');
+      setFileNotice({
+        type: 'info',
+        message: 'Birden fazla belge için Fotoğraf & Belge sekmesi açıldı.',
+      });
+      return;
+    }
+    handleFile(files?.[0]);
   };
 
   const riskBadgeCount = result && !result.isEmpty ? result.redCount + result.yellowCount : 0;
-  const activeExtraScenario = EXTRA_SCENARIOS.find((s) => s.id === activeScenarioId);
 
   return (
-    <section className="w-[45%] min-w-[380px] h-full flex flex-col border-r border-[#232C3B] bg-[#0E1117] p-5 gap-4 overflow-hidden">
-      {/* Üst Senaryo Şeridi */}
-      <div className="shrink-0 space-y-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-medium uppercase tracking-wider text-[#7E8A9B] truncate">
-            Hazır Demo Senaryoları
-          </span>
-
-          <div className="relative shrink-0" ref={dropdownRef}>
-            <button
-              type="button"
-              onClick={() => setDropdownOpen((prev) => !prev)}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
-                activeExtraScenario
-                  ? 'bg-[#1A2332] text-[#D6DCE5] border-[#344660]'
-                  : 'bg-transparent hover:bg-[#151B24] text-[#9AA4B2] border-[#232C3B]'
-              }`}
-            >
-              <span>{activeExtraScenario ? activeExtraScenario.shortLabel : 'Diğer Senaryolar'}</span>
-              <ChevronDown
-                className={`w-3.5 h-3.5 transition-transform ${dropdownOpen ? 'rotate-180' : ''}`}
-              />
-            </button>
-
-            {dropdownOpen && (
-              <div className="absolute right-0 top-full mt-1.5 z-40 w-72 rounded-xl bg-[#151B24] border border-[#232C3B] shadow-2xl p-1.5 space-y-1 animate-slide-down">
-                {EXTRA_SCENARIOS.map((sc) => {
-                  const Icon = ICON_MAP[sc.icon] || ShieldCheck;
-                  const isClean = sc.badge === 'Temiz';
-                  const isSelected = activeScenarioId === sc.id;
-                  return (
-                    <button
-                      key={sc.id}
-                      type="button"
-                      onClick={() => {
-                        setFileNotice(null);
-                        setDropdownOpen(false);
-                        onSelectScenario(sc);
-                      }}
-                      className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors flex items-start gap-2.5 cursor-pointer ${
-                        isSelected
-                          ? 'bg-[#1D2635] border border-[#324158]'
-                          : 'hover:bg-[#1B2230] border border-transparent'
-                      }`}
-                    >
-                      <Icon
-                        className={`w-4 h-4 shrink-0 mt-0.5 ${
-                          isClean ? 'text-[#5FB38B]' : 'text-[#7AA2C9]'
-                        }`}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-medium text-[#D6DCE5] truncate">
-                            {sc.label}
-                          </span>
-                          <span
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 ${
-                              isClean
-                                ? 'bg-[#5FB38B]/10 text-[#5FB38B] border border-[#5FB38B]/20'
-                                : 'bg-[#E06C75]/10 text-[#E06C75] border border-[#E06C75]/20'
-                            }`}
-                          >
-                            {sc.badge}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-[#7E8A9B] truncate mt-0.5">
-                          {sc.description}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-3 gap-2">
-          {PRIMARY_SCENARIOS.map((sc) => {
-            const Icon = ICON_MAP[sc.icon] || Home;
-            const isActive = activeScenarioId === sc.id;
+    <section
+      className="w-full lg:w-[45%] lg:min-w-[390px] lg:h-full flex flex-col border-b lg:border-b-0 lg:border-r sk-panel-pad gap-3 lg:overflow-hidden"
+      style={{
+        backgroundColor: 'var(--sk-bg)',
+        borderColor: 'var(--sk-border)',
+      }}
+    >
+      {/* Alan Profili Seçici — Kutu yerine sade alt çizgili sekme şeridi */}
+      {!presentationMode && (
+        <div
+          className="shrink-0 flex items-center gap-5 border-b overflow-x-auto"
+          style={{ borderColor: 'var(--sk-border)' }}
+        >
+          {DOMAIN_PROFILES.map((prof) => {
+            const isSelected = prof.id === domainProfileId;
             return (
               <button
-                key={sc.id}
+                key={prof.id}
                 type="button"
-                onClick={() => {
-                  setFileNotice(null);
-                  onSelectScenario(sc);
+                onClick={() => onChangeDomainProfile?.(prof.id)}
+                title={prof.description}
+                aria-pressed={isSelected}
+                className="pb-2 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 border-b-2 -mb-px"
+                style={{
+                  borderColor: isSelected ? 'var(--sk-text-strong)' : 'transparent',
+                  color: isSelected ? 'var(--sk-text-strong)' : 'var(--sk-muted)',
                 }}
-                className={`group text-left px-3 py-2.5 rounded-xl border transition-colors cursor-pointer ${
-                  isActive
-                    ? 'bg-[#1A2332] border-[#3B5170]'
-                    : 'bg-[#151B24] border-[#232C3B] hover:border-[#303C50] hover:bg-[#19202B]'
-                }`}
               >
-                <div className="flex items-start gap-2">
-                  <Icon
-                    className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
-                      isActive ? 'text-[#7AA2C9]' : 'text-[#7E8A9B] group-hover:text-[#A8B3C2]'
-                    }`}
-                  />
-                  <span
-                    className={`text-xs font-medium leading-snug ${
-                      isActive ? 'text-[#E2E8F0]' : 'text-[#C2CBD7]'
-                    }`}
-                  >
-                    {sc.label}
-                  </span>
-                </div>
+                {prof.shortLabel}
               </button>
             );
           })}
         </div>
+      )}
+
+      {/* Seçili Profile Uygun Dokunması Kolay Tek Satır Örnek Butonları */}
+      <div className="shrink-0 flex items-center gap-1.5 overflow-x-auto pb-0.5">
+        <span className="text-[11.5px] font-medium shrink-0 mr-0.5" style={{ color: 'var(--sk-dim)' }}>
+          Örnekler:
+        </span>
+        {quickScenarios.map((sc) => {
+          const isActive = activeScenarioId === sc.id;
+          return (
+            <button
+              key={sc.id}
+              type="button"
+              onClick={() => {
+                setFileNotice(null);
+                onSelectScenario(sc);
+              }}
+              className="px-3 py-1 rounded-full text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              style={{
+                backgroundColor: isActive ? 'var(--sk-hover)' : 'var(--sk-surface)',
+                borderColor: isActive ? 'var(--sk-border-strong)' : 'var(--sk-border)',
+                color: isActive ? 'var(--sk-text-strong)' : 'var(--sk-text)',
+              }}
+            >
+              {sc.shortLabel}
+            </button>
+          );
+        })}
       </div>
 
       {/* Ekran Görüntüsü Önizleme Kartı */}
       {imagePreview && (
-        <div className="shrink-0 rounded-xl bg-[#151B24] border border-[#232C3B] p-3 flex items-center gap-3 animate-slide-down">
+        <div
+          className="shrink-0 rounded-xl p-2.5 flex items-center gap-3 animate-slide-down"
+          style={{ backgroundColor: 'var(--sk-surface)' }}
+        >
           <img
             src={imagePreview.url}
             alt="Yüklenen ekran görüntüsü"
-            className="w-11 h-11 rounded-lg object-cover border border-[#232C3B] shrink-0 bg-[#0E1117]"
+            className="w-10 h-10 rounded-lg object-cover shrink-0"
+            style={{ backgroundColor: 'var(--sk-bg)' }}
           />
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 min-w-0">
-                <ImageIcon className="w-3.5 h-3.5 text-[#7AA2C9] shrink-0" />
-                <span className="text-xs font-medium text-[#D6DCE5] truncate">
+                <ImageIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--sk-accent-soft)' }} />
+                <span className="text-xs font-medium truncate" style={{ color: 'var(--sk-text-strong)' }}>
                   {imagePreview.name}
                 </span>
               </div>
               {ocrState.confidence !== null && !ocrState.running && (
-                <span className="text-[10px] font-mono-tabular px-1.5 py-0.5 rounded bg-[#5FB38B]/10 text-[#5FB38B] border border-[#5FB38B]/20 shrink-0">
-                  OCR Güven: %{ocrState.confidence}
+                <span
+                  className="text-[10px] font-mono-tabular px-1.5 py-0.5 rounded shrink-0"
+                  style={{ backgroundColor: 'var(--sk-green-bg)', color: 'var(--sk-green)' }}
+                >
+                  %{ocrState.confidence}
                 </span>
               )}
             </div>
 
             {ocrState.running ? (
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-[11px] text-[#7AA2C9]">
-                  <span className="truncate">{ocrState.statusLabel}</span>
-                  <span className="font-mono-tabular shrink-0">%{ocrState.progress}</span>
-                </div>
-                <div className="w-full h-1.5 rounded-full bg-[#0E1117] overflow-hidden">
-                  <div
-                    className="h-full bg-[#2B6CB0] transition-all duration-200"
-                    style={{ width: `${ocrState.progress}%` }}
-                  />
-                </div>
+              <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--sk-bg)' }}>
+                <div
+                  className="h-full transition-all duration-200"
+                  style={{ width: `${ocrState.progress}%`, backgroundColor: 'var(--sk-accent)' }}
+                />
               </div>
             ) : (
-              <p className="text-[11px] text-[#7E8A9B] truncate">
-                Ekran görüntüsü önizlemesi aktif • Metni aşağıda düzenleyip tarayabilirsiniz
+              <p className="text-[11px] truncate" style={{ color: 'var(--sk-muted)' }}>
+                Görsel hazır · Işık/kontrast ayarı için Fotoğraf & Belge sekmesine geçin
               </p>
             )}
           </div>
           <button
             type="button"
             onClick={clearImagePreview}
-            title="Görsel önizlemesini kaldır"
-            className="p-1 rounded-md text-[#7E8A9B] hover:text-[#D6DCE5] hover:bg-[#1E2634] cursor-pointer shrink-0"
+            title="Görseli kaldır"
+            className="p-1 rounded-md sk-btn-ghost border-transparent cursor-pointer shrink-0"
           >
-            <X className="w-4 h-4" />
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
 
-      {/* Metin Alanı + Vurgulu Önizleme + Karşılaştır */}
-      <div className="flex-1 min-h-0 flex flex-col rounded-xl bg-[#151B24] border border-[#232C3B] overflow-hidden">
-        <div className="shrink-0 px-3.5 py-2 border-b border-[#232C3B] bg-[#121720] flex items-center justify-between gap-2">
-          <div className="inline-flex rounded-lg bg-[#0E1117] p-0.5 border border-[#232C3B]">
+      {/* 3 Sekmeli Sade Belge Alanı */}
+      <div className="flex-1 min-h-[250px] lg:min-h-0 flex flex-col sk-surface overflow-hidden">
+        <div
+          className="shrink-0 px-3 py-2 border-b flex items-center justify-between gap-2"
+          style={{ backgroundColor: 'var(--sk-surface-2)', borderColor: 'var(--sk-border)' }}
+        >
+          <div className="inline-flex items-center gap-1 min-w-0">
             <button
               type="button"
               onClick={() => onViewModeChange('edit')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                viewMode === 'edit'
-                  ? 'bg-[#1D2533] text-[#E2E8F0]'
-                  : 'text-[#7E8A9B] hover:text-[#C2CBD7]'
-              }`}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors whitespace-nowrap"
+              style={{
+                backgroundColor: viewMode === 'edit' ? 'var(--sk-hover)' : 'transparent',
+                color: viewMode === 'edit' ? 'var(--sk-text-strong)' : 'var(--sk-muted)',
+              }}
             >
-              <Edit3 className="w-3.5 h-3.5" />
-              Metin Girişi
+              <Edit3 className="w-3.5 h-3.5 shrink-0" />
+              Metin
             </button>
 
             <button
               type="button"
               onClick={() => onViewModeChange('preview')}
               disabled={!result || result.isEmpty}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
-                !result || result.isEmpty
-                  ? 'text-[#4C5666] cursor-not-allowed'
-                  : viewMode === 'preview'
-                  ? 'bg-[#1D2533] text-[#E2E8F0] cursor-pointer'
-                  : 'text-[#7E8A9B] hover:text-[#C2CBD7] cursor-pointer'
-              }`}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
+              style={{
+                backgroundColor: viewMode === 'preview' ? 'var(--sk-hover)' : 'transparent',
+                color: viewMode === 'preview' ? 'var(--sk-text-strong)' : 'var(--sk-muted)',
+              }}
             >
-              <Highlighter className="w-3.5 h-3.5" />
-              Vurgulu Önizleme
+              <Highlighter className="w-3.5 h-3.5 shrink-0" />
+              İşaretli
               {result && !result.isEmpty && (
                 <span
-                  className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-mono-tabular ${
-                    riskBadgeCount > 0
-                      ? 'bg-[#E06C75]/12 text-[#E06C75]'
-                      : 'bg-[#5FB38B]/12 text-[#5FB38B]'
-                  }`}
+                  className="ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-mono-tabular"
+                  style={{
+                    backgroundColor: riskBadgeCount > 0 ? 'var(--sk-red-bg)' : 'var(--sk-green-bg)',
+                    color: riskBadgeCount > 0 ? 'var(--sk-red)' : 'var(--sk-green)',
+                  }}
                 >
                   {riskBadgeCount}
                 </span>
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={() => onViewModeChange('diff')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                viewMode === 'diff'
-                  ? 'bg-[#1D2533] text-[#E2E8F0]'
-                  : 'text-[#7E8A9B] hover:text-[#C2CBD7]'
-              }`}
-            >
-              <GitCompare className="w-3.5 h-3.5" />
-              Karşılaştır
-            </button>
+            {!presentationMode && (
+              <button
+                type="button"
+                onClick={() => onViewModeChange('ocr')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer transition-colors whitespace-nowrap"
+                style={{
+                  backgroundColor: viewMode === 'ocr' ? 'var(--sk-hover)' : 'transparent',
+                  color: viewMode === 'ocr' ? 'var(--sk-text-strong)' : 'var(--sk-muted)',
+                }}
+              >
+                <Layers className="w-3.5 h-3.5 shrink-0" />
+                Belge / Foto
+              </button>
+            )}
           </div>
 
-          <span className="text-[11px] font-mono-tabular text-[#667285] shrink-0">
-            {text.length.toLocaleString('tr-TR')} krk
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            {viewMode === 'preview' && result && !result.isEmpty && (
+              <button
+                type="button"
+                onClick={onToggleSpotlightMode}
+                aria-pressed={spotlightMode}
+                title="Odak Karartma: yalnızca riskli veya seçili satırları parlak tutar"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border cursor-pointer transition-colors"
+                style={{
+                  backgroundColor: spotlightMode ? 'var(--sk-hover)' : 'transparent',
+                  borderColor: spotlightMode ? 'var(--sk-accent-soft)' : 'var(--sk-border)',
+                  color: spotlightMode ? 'var(--sk-text-strong)' : 'var(--sk-muted)',
+                }}
+              >
+                <Focus className="w-3 h-3" />
+                <span>Odak</span>
+              </button>
+            )}
+
+            <span className="text-[11px] font-mono-tabular" style={{ color: 'var(--sk-dim)' }}>
+              {text.length.toLocaleString('tr-TR')} harf
+            </span>
+          </div>
         </div>
 
         <div className="flex-1 min-h-0 relative">
-          {viewMode === 'diff' ? (
-            <DiffComparePanel currentText={text} />
+          {viewMode === 'ocr' && !presentationMode ? (
+            <MultiFileOcrPanel onCombinedTextReady={(combined) => onTextChange(combined, true)} />
           ) : viewMode === 'preview' && result && !result.isEmpty ? (
-            <div className="h-full overflow-y-auto p-4">
-              <div className="flex items-center gap-4 mb-3 pb-2.5 border-b border-[#232C3B]/80 text-[11px] text-[#7E8A9B] flex-wrap">
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-[#E06C75]/25 border border-[#E06C75]/60" />
-                  Yüksek Risk
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-[#D6A84F]/25 border border-[#D6A84F]/60" />
-                  Dikkat
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-[#5FB38B]/20 border border-[#5FB38B]/50" />
-                  Koruyucu
-                </span>
-              </div>
+            <div className="h-full overflow-y-auto px-3.5 pt-3.5 pb-14">
               <HighlightedPreview
                 text={text}
                 highlights={result.highlights}
+                focusedEvidence={focusedEvidence}
                 onHighlightClick={onHighlightClick}
+                decisionMap={decisionMap}
+                spotlightMode={spotlightMode}
               />
             </div>
           ) : (
@@ -572,86 +645,83 @@ export default function LeftPanel({
                 setFileNotice(null);
                 onTextChange(e.target.value, false);
               }}
-              placeholder="Sözleşme metnini yapıştırın veya ekran görüntüsü için Ctrl+V yapın...&#10;&#10;İpucu: Yukarıdaki hazır senaryolardan birini seçebilir veya .txt / .pdf / PNG / JPG dosyasını aşağıya sürükleyebilirsiniz."
+              placeholder="Sözleşme, fatura, iş teklifi veya izin metnini buraya yapıştırın... (Ekran görüntüsü için Ctrl+V yapabilirsiniz)"
               spellCheck={false}
-              className="w-full h-full resize-none bg-transparent p-4 text-sm leading-7 text-[#D6DCE5] placeholder:text-[#5F6B7C] focus:outline-none"
+              className="w-full h-full resize-none bg-transparent p-4 text-[14.5px] leading-7 focus:outline-none"
+              style={{ color: 'var(--sk-text)' }}
             />
           )}
         </div>
       </div>
 
-      {/* Dosya Yükleme & Ana Aksiyon Butonu */}
-      <div className="shrink-0 space-y-2.5">
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setIsDragging(true);
-          }}
-          onDragLeave={() => setIsDragging(false)}
-          onDrop={handleDrop}
-          onClick={() => fileInputRef.current?.click()}
-          className={`px-3.5 py-2.5 rounded-xl border border-dashed transition-colors cursor-pointer flex items-center justify-between gap-3 ${
-            isDragging
-              ? 'border-[#3B82F6]/60 bg-[#2B6CB0]/10'
-              : 'border-[#232C3B] bg-[#151B24]/60 hover:border-[#324056] hover:bg-[#151B24]'
-          }`}
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Upload className="w-4 h-4 text-[#7AA2C9] shrink-0" />
-            <div className="min-w-0">
-              <p className="text-xs font-medium text-[#C2CBD7] truncate">
-                {isReadingPdf
-                  ? 'PDF metin katmanı yerel olarak okunuyor...'
-                  : ocrState.running
-                  ? 'Ekran görüntüsü OCR ile okunuyor...'
-                  : '.txt, .pdf veya ekran görüntüsü (PNG/JPG/WEBP) yükleyin / Ctrl+V'}
-              </p>
-              <p className="text-[11px] text-[#6E7889] truncate">
-                Metinler ve görseller tarayıcında işlenir, dış sunucuya gönderilmez
-              </p>
-            </div>
-          </div>
-          <span className="shrink-0 px-2.5 py-1 rounded-md text-[11px] font-medium bg-transparent text-[#A8B3C2] border border-[#232C3B]">
-            Dosya Seç
-          </span>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".txt,.pdf,.png,.jpg,.jpeg,.webp,text/plain,application/pdf,image/png,image/jpeg,image/webp"
-            className="hidden"
-            onChange={(e) => {
-              handleFile(e.target.files?.[0]);
-              e.target.value = '';
-            }}
-          />
-        </div>
-
-        {fileNotice && (
+      {/* İnce Dosya Yükleme Şeridi + Büyük ve Net Ana Buton */}
+      <div className="shrink-0 space-y-2">
+        {!presentationMode && (
           <div
-            className={`px-3 py-2 rounded-lg border text-xs flex items-start gap-2 animate-slide-down ${
-              fileNotice.type === 'warning'
-                ? 'bg-[#D6A84F]/10 border-[#D6A84F]/25 text-[#E4CFA0]'
-                : 'bg-[#5FB38B]/10 border-[#5FB38B]/25 text-[#A8D5BE]'
-            }`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setIsDragging(true);
+            }}
+            onDragLeave={() => setIsDragging(false)}
+            onDrop={handleDrop}
+            onClick={() => fileInputRef.current?.click()}
+            className="px-3 py-2 rounded-lg border border-dashed transition-colors cursor-pointer flex items-center justify-between gap-2"
+            style={{
+              borderColor: isDragging ? 'var(--sk-accent)' : 'var(--sk-border)',
+              backgroundColor: isDragging ? 'var(--sk-hover)' : 'var(--sk-surface)',
+            }}
           >
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{fileNotice.message}</span>
+            <div className="flex items-center gap-2 min-w-0">
+              <Upload className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--sk-muted)' }} />
+              <span className="text-xs truncate" style={{ color: 'var(--sk-text)' }}>
+                {isReadingPdf
+                  ? 'PDF belgesi okunuyor...'
+                  : ocrState.running
+                  ? 'Fotoğraftaki yazı okunuyor...'
+                  : 'Dosya ekleyin (.pdf, .txt, fotoğraf) veya Ctrl+V yapın'}
+              </span>
+            </div>
+            <span
+              className="shrink-0 text-xs font-medium px-2 py-0.5 rounded"
+              style={{ color: 'var(--sk-text-strong)' }}
+            >
+              Dosya Seç
+            </span>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".txt,.pdf,.png,.jpg,.jpeg,.webp,text/plain,application/pdf,image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                handleFile(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
           </div>
         )}
 
-        {/* Sakin Kurumsal Mavi Ana Aksiyon Butonu */}
+        {fileNotice && (
+          <div
+            className="px-3 py-1.5 rounded-lg text-xs flex items-center gap-2 animate-slide-down"
+            style={{
+              backgroundColor:
+                fileNotice.type === 'warning' ? 'var(--sk-amber-bg)' : 'var(--sk-green-bg)',
+              color: fileNotice.type === 'warning' ? 'var(--sk-amber)' : 'var(--sk-green)',
+            }}
+          >
+            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{fileNotice.message}</span>
+          </div>
+        )}
+
         <button
           type="button"
           onClick={onScan}
           disabled={text.trim().length < 15}
-          className={`w-full py-2.5 px-4 rounded-xl font-medium text-sm flex items-center justify-center gap-2 transition-colors ${
-            text.trim().length >= 15
-              ? 'bg-[#2B6CB0] hover:bg-[#3B82F6] text-[#F1F5F9] cursor-pointer'
-              : 'bg-[#151B24] text-[#556070] border border-[#232C3B] cursor-not-allowed'
-          }`}
+          className="w-full py-2.5 px-4 font-medium text-sm flex items-center justify-center gap-2 sk-btn-primary cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
         >
           <ScanSearch className="w-4 h-4" strokeWidth={2} />
-          Sözleşmeyi Tara
+          Metni İncele
         </button>
       </div>
     </section>

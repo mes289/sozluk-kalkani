@@ -1,23 +1,36 @@
 /**
- * SözlükKalkanı — %100 İstemci Taraflı Deterministik Analiz Motoru (v4)
+ * SözlükKalkanı — %100 İstemci Taraflı Deterministik Analiz Motoru (v5)
  *
- * Yenilikler:
- * - Düz paragraflarda ".", ";", "ancak", "fakat", "buna karşılık", "aksi takdirde", "hariç"
- *   sınırlarından akıllı ve offset korumalı cümle/yan-hüküm bölme
- * - "şifreli saklanır", "sonlandırabilir", "iade edilir" vb. koruyucu ifadeler için güçlü Negation Guard
- * - "kalan ayların yarısı kadar cayma bedeli", "cayma bedeli yansıtılır", "iptal talebi iletmezseniz ... uzar",
- *   "erken kapama masrafı", "gecikme faizi", "açılmış kutu", "tek taraflı sipariş iptali" kalıplarının tespiti
- * - Sözleşme Türü Algılama & 3 Maddelik Kontrol Listesi
- * - "Metinde Ne Eksik?" (Muallak Madde Dedektörü)
- * - "Eski / Yeni Karşılaştır" (Diff Modu)
- * - E-posta ve WhatsApp / Kısa Mesaj formatlı İtiraz / Revize taslağı
+ * Modüller:
+ * 1. Offset ve satır numarası korumalı cümle/istisna parçalama (Evidence Linker)
+ * 2. Negation & Polarity Guard (temiz sözleşmelerde 0 false positive)
+ * 3. 5 Risk Kategorisi + Gizli Tuzak Skoru (0-100) + Şüpheli İfade Dedektifi ("Muallak Dil")
+ * 4. Kırmızı Bayrak Okuyucu ("Ne anlama geliyor?", "Sorulması gereken soru", "Karşı Öneri")
+ * 5. Kopyala-Yapıştır "Çerez & İzin" 3 sütunlu ayrıştırıcı
+ * 6. Kabul Simülatörü ("Ya Evet Dersem?" — 1. Ay / 6. Ay / Çıkış-İptal)
+ * 7. İki Metin Arası "Sertleşme Farkı" (Diff) & Karşılaştırmalı Teklif Kartı
+ * 8. İptal & Cayma Penceresi entegrasyonu + E-posta / WhatsApp taslakları (hukuki uyarı ile)
  */
+
+import { BUILTIN_RULE_PACK } from './rulePack.js';
+import { calculateCancellationWindow } from './icsGenerator.js';
+import { DOMAIN_EXTRA_RULES, getDomainProfile } from './domainProfiles.js';
+import {
+  ENGLISH_NEGATION_REGEX,
+  MULTILINGUAL_RISK_RULES,
+  analyzeObligationBalance,
+  buildNegotiationTiers,
+  detectContradictions,
+  detectHiddenFeesAndLegalSignals,
+  isEnglishNegated,
+} from './forensics.js';
 
 export const RISK_CATEGORIES = {
   unilateral: { id: 'unilateral', label: 'Tek Taraflı Yetki' },
   penalty: { id: 'penalty', label: 'Cezai Şart / Cayma' },
   renewal: { id: 'renewal', label: 'Otomatik Yenileme' },
   privacy: { id: 'privacy', label: 'Veri Paylaşımı' },
+  jurisdiction: { id: 'jurisdiction', label: 'Yetki / Tahkim & Sorumluluk' },
   protective: { id: 'protective', label: 'Koruyucu Madde' },
 };
 
@@ -33,6 +46,15 @@ function parseTurkishNumber(raw) {
   return Number.isFinite(val) ? val : null;
 }
 
+function getLineNumberAtOffset(text, offset) {
+  let line = 1;
+  const limit = Math.min(offset, text.length);
+  for (let i = 0; i < limit; i++) {
+    if (text.charCodeAt(i) === 10) line += 1;
+  }
+  return line;
+}
+
 function isStandaloneHeading(text) {
   const trimmed = text.trim();
   if (trimmed.length < 16) return true;
@@ -46,14 +68,14 @@ function isStandaloneHeading(text) {
 }
 
 function stripLeadingClauseHeader(sentenceObj) {
-  const { text, start, end } = sentenceObj;
+  const { text, start, end, lineNumber } = sentenceObj;
   const headerWithColon = text.match(/^(?:Madde\s+\d+\s*[-–:.]\s*[^:\n]{2,80}:\s*)/i);
   if (headerWithColon) {
     const prefixLen = headerWithColon[0].length;
     const body = text.slice(prefixLen).trim();
     if (body.length > 0) {
       const lead = text.slice(prefixLen).indexOf(body);
-      return { text: body, start: start + prefixLen + lead, end };
+      return { text: body, start: start + prefixLen + lead, end, lineNumber };
     }
   }
 
@@ -63,7 +85,7 @@ function stripLeadingClauseHeader(sentenceObj) {
     const body = text.slice(prefixLen).trim();
     if (body.length > 0) {
       const lead = text.slice(prefixLen).indexOf(body);
-      return { text: body, start: start + prefixLen + lead, end };
+      return { text: body, start: start + prefixLen + lead, end, lineNumber };
     }
   }
 
@@ -71,7 +93,7 @@ function stripLeadingClauseHeader(sentenceObj) {
 }
 
 /**
- * Düz paragraflar dahil metni ".", "!", "?", ";" sınırlarından offset koruyarak böler.
+ * Düz paragraflar dahil metni ".", "!", "?", ";" sınırlarından offset ve satır numarası koruyarak böler.
  */
 export function splitIntoSentences(text) {
   const sentences = [];
@@ -83,6 +105,7 @@ export function splitIntoSentences(text) {
   while ((lineMatch = lineRegex.exec(text)) !== null) {
     const lineText = lineMatch[0];
     const lineStart = lineMatch.index;
+    const lineNumber = getLineNumberAtOffset(text, lineStart);
 
     let cursor = 0;
     for (let i = 0; i < lineText.length; i++) {
@@ -93,12 +116,10 @@ export function splitIntoSentences(text) {
       const prevChar = i > 0 ? lineText[i - 1] : '';
       const nextChar = i + 1 < lineText.length ? lineText[i + 1] : '';
 
-      // Sayı içindeki nokta: 15.000 veya 01.02.2026
       if (ch === '.' && /\d/.test(prevChar) && /\d/.test(nextChar)) {
         continue;
       }
 
-      // Sıra sayısı: "5. günü", "1. madde"
       if (ch === '.' && /\d/.test(prevChar) && nextChar === ' ') {
         const afterSpace = lineText.slice(i + 2);
         if (/^[a-zçğıöşü]/.test(afterSpace)) {
@@ -115,6 +136,7 @@ export function splitIntoSentences(text) {
             text: trimmed,
             start: lineStart + cursor + leadSpaces,
             end: lineStart + cursor + leadSpaces + trimmed.length,
+            lineNumber,
           });
         }
         cursor = i + 1;
@@ -130,6 +152,7 @@ export function splitIntoSentences(text) {
           text: trimmed,
           start: lineStart + cursor + leadSpaces,
           end: lineStart + cursor + leadSpaces + trimmed.length,
+          lineNumber,
         });
       }
     }
@@ -138,13 +161,8 @@ export function splitIntoSentences(text) {
   return sentences;
 }
 
-/**
- * Çelişki / İstisna ve Kritik Bağlaç Bölücü:
- * "ancak", "fakat", "lakin", "buna karşılık", "aksi takdirde", "aksi halde",
- * "bununla birlikte", "şu kadar ki", "istisna olarak", "hariç"
- */
 export function splitClauseByExceptions(sentenceObj) {
-  const { text, start } = sentenceObj;
+  const { text, start, lineNumber } = sentenceObj;
   const exceptionRegex =
     /(?:[;,]\s*|\s+)(?=(?:ancak|fakat|lakin|buna\s+karşılık|aksi\s+takdirde|aksi\s+halde|bununla\s+birlikte|şu\s+kadar\s+ki|istisna\s+olarak)\b)/gi;
 
@@ -173,6 +191,7 @@ export function splitClauseByExceptions(sentenceObj) {
         text: leftTrimmed,
         start: start + currentStart + lead,
         end: start + currentStart + lead + leftTrimmed.length,
+        lineNumber,
       });
     }
     currentStart = brk.nextStart;
@@ -186,6 +205,7 @@ export function splitClauseByExceptions(sentenceObj) {
       text: tailTrimmed,
       start: start + currentStart + lead,
       end: start + currentStart + lead + tailTrimmed.length,
+      lineNumber,
     });
   }
 
@@ -199,7 +219,7 @@ export function splitClauseByExceptions(sentenceObj) {
  */
 
 export const NEGATION_VERB_REGEX =
-  /\b(uygulanmaz|alınmaz|tahsil\s+edilmez|istenmez|ödenmez|paylaşılmaz|satılmaz|devredilmez|aktarılmaz|uzamaz|yenilenmez|değiştirilemez|güncellenemez|artırılamaz|yapılmaz|yoktur|bulunmamaktadır|kesilmez|kullanılmaz|saklanmaz|toplanmaz|talep\s+edilmez|yansıtılmaz)\b/i;
+  /(?:^|[^\p{L}])(uygulanmaz|alınmaz|tahsil\s+edilmez|istenmez|ödenmez|paylaşılmaz|satılmaz|devredilmez|aktarılmaz|uzamaz|yenilenmez|değiştirilemez|güncellenemez|artırılamaz|yapılmaz|yoktur|bulunmamaktadır|kesilmez|kullanılmaz|saklanmaz|toplanmaz|talep\s+edilmez|yansıtılmaz)(?=$|[^\p{L}])/iu;
 
 export const PROTECTIVE_RIGHT_REGEX =
   /(açıkça\s+onay\s+vermezse|açık\s+onayı\s+olmadan\s+(?:değiştirilemez|uzamaz|yenilenmez|paylaşılmaz)|hiçbir\s+gerekçe\s+göstermeden|dilediği\s+zaman\s+(?:sonlandırabilir|iptal\s+edebilir)|kullanılmayan\s+(?:günlerin|dönem)[^.;\n]*(?:iade\s+edilir|geri\s+ödenir)|(?:ücreti|bedeli|depozito)\s+(?:iade\s+edilir|geri\s+ödenir)|ücretsiz\s+iptal|sabit\s+fiyat|tüketici\s+hakem\s+heyeti|kayıt\s+ücreti\s+alınmaz|ceza\s+ödemeden|ek\s+(?:bir\s+)?ücret\s+(?:alınmaz|ödenmez|talep\s+edilmez)|şifreli(?:\s+olarak)?\s+saklanır|şifrelenerek\s+saklanır|şifrelenir)/i;
@@ -238,10 +258,10 @@ export function isNegatedForCategory(clauseText, category) {
         return false;
       }
       return (
-        /(?:cezai\s+şart|cayma\s+bedeli|erken\s+fesih|erken\s+iptal|erken\s+çıkış|tazminat|ceza|ek\s+ücret|kayıt\s+ücreti)[^.;\n]*\b(?:uygulanmaz|alınmaz|tahsil\s+edilmez|istenmez|ödenmez|kesilmez|yoktur|bulunmamaktadır|talep\s+edilmez|yansıtılmaz)\b/i.test(
+        /(?:cezai\s+şart|cayma\s+bedeli|erken\s+fesih|erken\s+iptal|erken\s+çıkış|tazminat|ceza|ek\s+ücret|kayıt\s+ücreti)[^.;\n]*(?:^|[^\p{L}])(?:uygulanmaz|alınmaz|tahsil\s+edilmez|istenmez|ödenmez|kesilmez|yoktur|bulunmamaktadır|talep\s+edilmez|yansıtılmaz)(?=$|[^\p{L}])/iu.test(
           s
         ) ||
-        /\b(?:uygulanmaz|alınmaz|tahsil\s+edilmez|istenmez|ödenmez|kesilmez|yoktur|bulunmamaktadır|yansıtılmaz)\b/.test(
+        /(?:^|[^\p{L}])(?:uygulanmaz|alınmaz|tahsil\s+edilmez|istenmez|ödenmez|kesilmez|yoktur|bulunmamaktadır|yansıtılmaz)(?=$|[^\p{L}])/iu.test(
           s
         ) ||
         /(?:ücretsiz\s+iptal|ceza\s+ödemeden|iade\s+edilir|geri\s+ödenir|hiçbir\s+gerekçe\s+göstermeden|dilediği\s+zaman\s+(?:sonlandırabilir|iptal\s+edebilir))/i.test(
@@ -280,6 +300,10 @@ export function isNegatedForCategory(clauseText, category) {
       );
     }
 
+    case 'jurisdiction': {
+      return /tüketici\s+hakem\s+heyeti[^.;\n]*(?:saklıdır|korunur|başvurabilir)/i.test(s);
+    }
+
     default:
       return false;
   }
@@ -293,9 +317,20 @@ export function evaluateClausePolarity(clauseText) {
 
   if (PROTECTIVE_RIGHT_REGEX.test(s)) protectiveScore += 2;
   if (NEGATION_VERB_REGEX.test(s) && !HARMFUL_NEGATION_REGEX.test(s)) protectiveScore += 2;
+  if (ENGLISH_NEGATION_REGEX.test(clauseText)) protectiveScore += 2;
 
   for (const rule of RISK_RULES) {
     if (rule.pattern.test(s) && !isNegatedForCategory(s, rule.category)) {
+      riskScore += 3;
+    }
+  }
+  for (const rule of DOMAIN_EXTRA_RULES) {
+    if (rule.pattern.test(s) && !isNegatedForCategory(s, rule.category)) {
+      riskScore += 3;
+    }
+  }
+  for (const rule of MULTILINGUAL_RISK_RULES) {
+    if (rule.pattern.test(clauseText) && !isEnglishNegated(clauseText)) {
       riskScore += 3;
     }
   }
@@ -451,21 +486,26 @@ const RISK_RULES = [
       }
 
       let counterProposal;
+      let suggestedQuestion;
       if (hasOpenedBox) {
         counterProposal =
           '6502 sayılı Kanun kapsamında 14 günlük cayma hakkı saklıdır; ürünün olağan kontrol amacıyla açılması iade hakkını ortadan kaldırmaz ve bedel 14 gün içinde iade edilir.';
+        suggestedQuestion = 'Ürünü kontrol etmek için kutuyu açarsam 14 günlük iade hakkım korunuyor mu?';
       } else if (hasEarlyCloseFee || hasLateInterest) {
         counterProposal =
           'Tüketici borcu vadesinden önce kapatırsa yasal erken ödeme indirimi uygulanır; ek kapama masrafı alınmaz ve gecikme faizi yasal üst sınırı aşamaz.';
+        suggestedQuestion = 'Borcu erken kapatırsam ek masraf yerine yasal faiz indirimi uygulanacak mı?';
       } else if (hasDeposit || penaltyMult) {
         counterProposal =
           'Kiracı en az 30 gün önceden yazılı bildirimle sözleşmeyi cezasız sonlandırabilir; taşınmazda hasar yoksa depozito eksiksiz iade edilir.';
+        suggestedQuestion = 'Erken tahliyede cezai şartı kaldırıp depozito iadesini yazılı güvenceye alabilir miyiz?';
       } else {
         counterProposal =
           'Erken iptal halinde yalnızca o güne kadar fiilen sağlanan indirim tutarı talep edilir; kalan aylar için ek cezai şart uygulanmaz ve kullanılmayan dönem bedeli iade edilir.';
+        suggestedQuestion = 'Erken çıkarsam kalan aylar yerine yalnızca o güne kadar aldığım indirimi ödeyebilir miyim?';
       }
 
-      return { severity: 'high', plainTurkish, consequence, counterProposal };
+      return { severity: 'high', plainTurkish, consequence, counterProposal, suggestedQuestion };
     },
   },
 
@@ -482,7 +522,6 @@ const RISK_RULES = [
       const s = sentence.toLocaleLowerCase('tr-TR');
       const local = extractLocalMetrics(sentence);
 
-      // Sıkı bağlam doğrulaması: "zaman" ve "saklı tutar" gibi sözcüklerle çakışmadan yalnızca gerçek fiyat/ücret terimlerini yakala
       const explicitPriceMention =
         /(?:^|[^\p{L}])(ücret\p{L}*|fiyat\p{L}*|tarife\p{L}*|kira\p{L}*|bedel\p{L}*|komisyon\p{L}*|zam(?:m\p{L}*|lar\p{L}*)?)(?=$|[^\p{L}])/iu.test(
           s
@@ -551,18 +590,22 @@ const RISK_RULES = [
       }
 
       let counterProposal;
+      let suggestedQuestion;
       if (involvesPrice) {
         counterProposal =
           'Ücret veya tarife değişiklikleri en az 30 gün önceden yazılı olarak bildirilir, resmi TÜFE üst sınırını aşamaz ve kullanıcı değişiklik öncesinde cezasız iptal hakkına sahiptir.';
+        suggestedQuestion = 'Artış için resmi TÜFE tavanı ve en az 30 gün önceden yazılı bildirim ekleyebilir miyiz?';
       } else if (involvesOrderCancel) {
         counterProposal =
           'Onaylanan siparişler mücbir sebep dışında tek taraflı iptal edilemez; zorunlu iptal halinde ödenen tutar derhal iade edilir.';
+        suggestedQuestion = 'Ödemesi onaylanan siparişin stok/fiyat gerekçesiyle iptal edilmeyeceğini teyit eder misiniz?';
       } else {
         counterProposal =
           'Gizlilik politikası ve kullanım koşullarındaki esaslı değişiklikler en az 30 gün önceden bildirilir; kullanıcı yeni şartları kabul etmezse cezasız cayma ve hesabını kapatma hakkına sahiptir.';
+        suggestedQuestion = 'Koşullar değiştiğinde en az 30 gün önceden haber verilip onaylamadan vazgeçme hakkı tanınır mı?';
       }
 
-      return { severity, plainTurkish, consequence, counterProposal };
+      return { severity, plainTurkish, consequence, counterProposal, suggestedQuestion };
     },
   },
 
@@ -647,8 +690,11 @@ const RISK_RULES = [
 
       const counterProposal =
         'Sözleşme dönem sonunda kullanıcının açık onayı olmadan kendiliğinden uzamaz; yenileme öncesinde en az 15 gün önce e-posta ile hatırlatma yapılır ve dijital kanalla kolayca iptal edilebilir.';
+      const suggestedQuestion = days
+        ? `İptal bildirimini noter/şube şartı olmadan ${days} gün önce e-posta ile yapabilir miyim?`
+        : 'Açık onayım olmadan sözleşmenin otomatik yenilenmemesini maddeye ekleyebilir miyiz?';
 
-      return { severity, plainTurkish, consequence, counterProposal };
+      return { severity, plainTurkish, consequence, counterProposal, suggestedQuestion };
     },
   },
 
@@ -708,21 +754,369 @@ const RISK_RULES = [
       }
 
       let counterProposal;
+      let suggestedQuestion;
       if (hasLocation || hasContacts) {
         counterProposal =
           'Konum ve rehber gibi hassas veriler yalnızca kullanıcının açık rızasıyla ve temel hizmet için zorunlu teknik alt yüklenicilerle sınırlı işlenir; grup şirketlerine devredilmez.';
+        suggestedQuestion = 'Konum ve rehber izni vermeden uygulamanın temel özelliklerini kullanabilir miyim?';
       } else if (hasRetention) {
         counterProposal =
           'Kullanıcı hesabını sildiğinde tüm kişisel veriler ve türetilmiş kayıtlar yasal saklama yükümlülükleri haricinde en geç 30 gün içinde kalıcı olarak silinir.';
+        suggestedQuestion = 'Hesabımı sildiğimde tüm kayıtlarım en geç 30 gün içinde tamamen siliniyor mu?';
       } else {
         counterProposal =
           'Kişisel veriler açık rıza olmaksızın reklam, profilleme veya pazarlama amacıyla iş ortakları ve üçüncü taraflarla paylaşılmaz; yalnızca temel hizmetin ifası için işlenir.';
+        suggestedQuestion = 'Reklam ve üçüncü taraf paylaşımını kapatıp hizmetten yararlanabilir miyim?';
       }
 
-      return { severity, plainTurkish, consequence, counterProposal };
+      return { severity, plainTurkish, consequence, counterProposal, suggestedQuestion };
+    },
+  },
+
+  // 5. YETKİ / TAHKİM & SORUMLULUK REDDİ (Kırmızı / Sarı)
+  {
+    id: 'jurisdiction_liability',
+    category: 'jurisdiction',
+    ruleLabel: 'Yetki / Tahkim & Sorumluluk Kuralı',
+    keywordExtractor:
+      /(zorunlu\s+tahkim|dava\s+hakkından\s+feragat|sorumluluk\s+kabul\s+etmez|hiçbir\s+sorumluluk\s+üstlenmez|münhasır\s+yetkili\s+mahkeme|tek\s+yetkili\s+mahkeme)/i,
+    pattern:
+      /(zorunlu\s+tahkim|dava\s+hakkından\s+feragat|hiçbir\s+(?:şekilde\s+)?sorumluluk\s+(?:kabul\s+etmez|üstlenmez|taşımaz)|(?:münhasır|tek)\s+yetkili\s+mahkeme)/i,
+    evaluate(sentence) {
+      const s = sentence.toLocaleLowerCase('tr-TR');
+      const isWaiver = /feragat|tahkim/.test(s);
+      return {
+        severity: isWaiver ? 'high' : 'medium',
+        plainTurkish: isWaiver
+          ? 'Uyuşmazlık durumunda yasal mahkeme veya hak arama yollarınız daraltılarak tek taraflı tahkim/yetki şartı getiriliyor.'
+          : 'Karşı taraf hizmet kusuru veya gecikme halinde doğabilecek zararlardan sorumluluğunu baştan reddediyor.',
+        consequence:
+          'Bir sorun yaşadığınızda yaşadığınız şehirdeki Tüketici Hakem Heyeti veya mahkemelere başvurmak zorlaşabilir ve zarar tazmini talebiniz engellenebilir.',
+        counterProposal:
+          'Uyuşmazlıklarda tüketicinin yerleşim yerindeki Tüketici Hakem Heyeti ve Tüketici Mahkemeleri yetkilidir; karşı taraf kusurlu ifadan doğan zararlardan sorumludur.',
+        suggestedQuestion:
+          'Uyuşmazlık halinde kendi şehrimdeki Tüketici Hakem Heyeti yetkisini koruyabilir miyiz?',
+      };
     },
   },
 ];
+
+/**
+ * ============================================================================
+ * B2) ŞÜPHELİ İFADE DEDEKTİFİ ("MUALLAK DİL")
+ * ============================================================================
+ */
+const VAGUE_PATTERNS = [
+  {
+    id: 'makul-sure',
+    regex: /makul\s+(?:bir\s+)?süre(?:\s+içinde)?/gi,
+    whyRisky: 'Net gün/saat sınırı olmadığı için teslimat veya iade süreci belirsiz biçimde uzayabilir.',
+    suggestion: '"Makul süre" yerine net gün sayısı (ör. "en geç 7 iş günü içinde") yazdırın.',
+  },
+  {
+    id: 'sirket-takdiri',
+    regex: /(?:şirket(?:in)?|kurum(?:un)?|kiralayan(?:ın)?|işletme(?:nin)?|satıcı(?:nın)?)\s+takdir(?:inde|ine\s+bağlı)/gi,
+    whyRisky: 'Karar tamamen karşı tarafın keyfi değerlendirmesine bırakılmıştır.',
+    suggestion: 'Objektif ve ölçülebilir kriterlerin sözleşmede açıkça yazılmasını isteyin.',
+  },
+  {
+    id: 'haber-vermeden',
+    regex: /(?:önceden\s+haber\s+ver(?:il)?meksizin|önceden\s+haber\s+vermeden|bildirimde\s+bulunmaksızın|önceden\s+bildirilmeden)/gi,
+    whyRisky: 'Önemli değişiklikler size bildirilmeden yürürlüğe girebilir.',
+    suggestion: 'En az 30 gün önceden yazılı veya e-posta bildirimi şartı ekletin.',
+  },
+  {
+    id: 'tek-tarafli',
+    regex: /tek\s+taraflı(?:\s+olarak)?\s+(?:değiştirilebilir|değiştirme|belirleme|artırma|iptal)/gi,
+    whyRisky: 'Sizin onayınız olmadan sözleşme dengesi aleyhinize bozulabilir.',
+    suggestion: 'Değişiklikler için karşılıklı yazılı onay veya cezasız cayma hakkı isteyin.',
+  },
+  {
+    id: 'piyasa-kosullari',
+    regex: /piyasa\s+koşullarına\s+göre|enflasyon\s+beklentilerine\s+göre/gi,
+    whyRisky: 'Resmi bir endeks (TÜFE) yerine yoruma açık zam gerekçesi oluşturur.',
+    suggestion: 'TÜİK tarafından açıklanan resmi TÜFE tavan oranını net olarak bağlayın.',
+  },
+  {
+    id: 'diledigi-zaman',
+    regex: /dilediği\s+zaman(?:\s+(?:tek\s+taraflı|değiştir|güncelle|sonlandır))?/gi,
+    whyRisky: 'Kullanıcı lehine değilse, karşı tarafa sınırsız keyfi hareket alanı tanır.',
+    suggestion: 'Hangi somut koşullarda ve kaç gün ihbarla uygulanacağını netleştirin.',
+  },
+  {
+    id: 'uygun-gordugu',
+    regex: /uygun\s+gördüğü(?:\s+şekilde|\s+takdirde)?|gerekli\s+hallerde/gi,
+    whyRisky: 'Hangi durumların "gerekli" veya "uygun" sayılacağı tanımlanmamıştır.',
+    suggestion: 'İstisna hallerini somut örneklerle sınırlandırın.',
+  },
+  {
+    id: 'suresiz',
+    regex: /süresiz\s+olarak/gi,
+    whyRisky: 'Zaman sınırı olmayan yetki veya veri saklama hakkı sonradan kontrolü kaybettirir.',
+    suggestion: 'Açık bir bitiş veya silinme süresi (ör. en geç 30 gün / 2 yıl) ekletin.',
+  },
+];
+
+export function detectVagueExpressions(rawText, sentences) {
+  const results = [];
+  if (!rawText || !sentences) return results;
+
+  sentences.forEach((rawS, sIdx) => {
+    if (isStandaloneHeading(rawS.text)) return;
+    const sObj = stripLeadingClauseHeader(rawS);
+    // "dilediği zaman sonlandırabilir" kullanıcı lehineyse şüpheli sayma
+    const isUserFriendlyCancel = /dilediği\s+zaman\s+(?:sonlandırabilir|iptal\s+edebilir)/i.test(
+      sObj.text
+    );
+
+    VAGUE_PATTERNS.forEach((vp) => {
+      const re = new RegExp(vp.regex.source, 'gi');
+      let m;
+      while ((m = re.exec(sObj.text)) !== null) {
+        if (vp.id === 'diledigi-zaman' && isUserFriendlyCancel) continue;
+        results.push({
+          id: `vague_${vp.id}_${sIdx}_${m.index}`,
+          phrase: m[0].trim(),
+          lineNumber: sObj.lineNumber,
+          start: sObj.start + m.index,
+          end: sObj.start + m.index + m[0].length,
+          originalSentence: sObj.text,
+          whyRisky: vp.whyRisky,
+          suggestion: vp.suggestion,
+        });
+      }
+    });
+  });
+
+  return results;
+}
+
+/**
+ * ============================================================================
+ * B3) GİZLİ TUZAK SKORU (0–100)
+ * ============================================================================
+ */
+export function computeHiddenTrapScore(findings, vagueExpressions, ctx, profileWeights = null) {
+  const w = profileWeights || {
+    unilateral: 1,
+    penalty: 1,
+    renewal: 1,
+    privacy: 1,
+    jurisdiction: 1,
+  };
+  const byCat = {
+    unilateral: findings.filter((f) => f.category === 'unilateral'),
+    penalty: findings.filter((f) => f.category === 'penalty'),
+    renewal: findings.filter((f) => f.category === 'renewal'),
+    privacy: findings.filter((f) => f.category === 'privacy'),
+    jurisdiction: findings.filter((f) => f.category === 'jurisdiction'),
+  };
+
+  const scoreCat = (arr, highPts, medPts, cap, mult = 1) => {
+    const raw = arr.reduce((sum, f) => sum + (f.severity === 'high' ? highPts : medPts), 0);
+    return Math.min(cap, Math.round(raw * mult));
+  };
+
+  const unilateralPts = scoreCat(byCat.unilateral, 22, 12, 24, w.unilateral ?? 1);
+  const penaltyPts = scoreCat(byCat.penalty, 25, 14, 28, w.penalty ?? 1);
+  const renewalPts = scoreCat(byCat.renewal, 16, 10, 18, w.renewal ?? 1);
+  const privacyPts = scoreCat(byCat.privacy, 12, 7, 20, w.privacy ?? 1);
+  const jurisdictionPts = scoreCat(byCat.jurisdiction, 12, 7, 12, w.jurisdiction ?? 1);
+
+  // Gizli ücret / muallak dil katkısı (yalnızca gerçek risk varsa veya çok sayıda muallak dil varsa)
+  const hiddenFeeBonus = ctx.noRefundDeposit && byCat.penalty.length > 0 ? 4 : 0;
+  const vaguePts =
+    findings.length === 0 && vagueExpressions.length === 0
+      ? 0
+      : Math.min(10, vagueExpressions.length * 3 + hiddenFeeBonus);
+
+  const total = Math.min(
+    100,
+    unilateralPts + penaltyPts + renewalPts + privacyPts + jurisdictionPts + vaguePts
+  );
+
+  let level = 'safe';
+  let label = 'Güvenli';
+  if (total >= 40) {
+    level = 'high';
+    label = 'Yüksek Risk';
+  } else if (total >= 1) {
+    level = 'medium';
+    label = 'Dikkat';
+  }
+
+  return {
+    score: total,
+    level,
+    label,
+    breakdown: [
+      { id: 'penalty', label: 'Cezai Şart / Cayma', points: penaltyPts, max: 28 },
+      { id: 'unilateral', label: 'Tek Taraflı Yetki', points: unilateralPts, max: 24 },
+      { id: 'privacy', label: 'Veri Paylaşımı', points: privacyPts, max: 20 },
+      { id: 'renewal', label: 'Otomatik Yenileme', points: renewalPts, max: 18 },
+      { id: 'jurisdiction', label: 'Yetki / Tahkim', points: jurisdictionPts, max: 12 },
+      { id: 'vague', label: 'Gizli Ücret & Muallak Dil', points: vaguePts, max: 10 },
+    ],
+  };
+}
+
+/**
+ * ============================================================================
+ * B4) KOPYALA-YAPIŞTIR "ÇEREZ & İZİN" MODU
+ * ============================================================================
+ */
+export function buildCookiePrivacyBreakdown(rawText, findings, protectiveClauses) {
+  const s = (rawText || '').toLocaleLowerCase('tr-TR');
+
+  const collected = [];
+  if (/(ad|soyad|kimlik|iletişim\s+bilgi|telefon|adres|e-posta)/i.test(s)) {
+    collected.push('Kimlik ve iletişim bilgileri (ad, telefon, adres / e-posta)');
+  }
+  if (/konum\s+verisi|gps|lokasyon/i.test(s)) {
+    collected.push('Cihaz konum verisi (arka plan / hareket bilgisi)');
+  }
+  if (/rehber\s+erişimi|kişi\s+listesi/i.test(s)) {
+    collected.push('Telefon rehberi / kişi kayıtları');
+  }
+  if (/(kullanım\s+alışkanlık|profilleme|çerez|cookie|oturum|analitik|ip\s+adresi)/i.test(s)) {
+    collected.push('Kullanım alışkanlıkları, çerezler ve davranışsal profil');
+  }
+  if (/ödeme|kart|fatura/i.test(s)) {
+    collected.push('Ödeme ve fatura kayıtları');
+  }
+
+  const sharedWith = [];
+  const hasPrivacyNegation = protectiveClauses.some(
+    (p) => /paylaşılmaz|satılmaz|devredilmez/i.test(p.originalSentence)
+  );
+  if (hasPrivacyNegation && !findings.some((f) => f.category === 'privacy')) {
+    sharedWith.push('Üçüncü taraflarla reklam veya satış amacıyla paylaşılmadığı beyan ediliyor.');
+  } else {
+    if (/iş\s+ortakları/i.test(s)) sharedWith.push('İş ortakları');
+    if (/üçüncü\s+taraf/i.test(s)) sharedWith.push('Üçüncü taraf reklam / pazarlama firmaları');
+    if (/grup\s+şirketleri/i.test(s)) sharedWith.push('Grup şirketleri ve bağlı kuruluşlar');
+    if (/reklam|pazarlama|profilleme/i.test(s) && sharedWith.length === 0) {
+      sharedWith.push('Reklam ve pazarlama ekosistemleri');
+    }
+  }
+
+  const deletionSteps = [];
+  if (/hesabını\s+silse\s+dahi[^.;\n]*anonimleştirilerek\s+saklan/i.test(s)) {
+    deletionSteps.push(
+      'Dikkat: Hesap silinse bile verilerin süresiz olarak anonimleştirilip saklanabileceği yazıyor.'
+    );
+  }
+  if (/şifreli(?:\s+olarak)?\s+saklanır/i.test(s)) {
+    deletionSteps.push('Şifrelerin şifreli olarak saklandığı belirtiliyor.');
+  }
+  if (/en\s+geç\s+\d+\s+gün\s+içinde\s+silin/i.test(s)) {
+    deletionSteps.push('Metinde belirli gün içinde kalıcı silinme taahhüdü yer alıyor.');
+  }
+  if (deletionSteps.length === 0) {
+    deletionSteps.push(
+      'Hesap silme, çerez reddi veya KVKK m. 11 başvuru adımı metinde açıkça belirtilmemiş.'
+    );
+  }
+
+  return {
+    hasDataSignals: collected.length > 0 || sharedWith.length > 0,
+    collected:
+      collected.length > 0 ? collected : ['Metinde açıkça listelenen kişisel veri kategorisi bulunamadı.'],
+    sharedWith:
+      sharedWith.length > 0 ? sharedWith : ['Metinde üçüncü taraf paylaşımı açıkça belirtilmemiş.'],
+    deletionSteps,
+  };
+}
+
+/**
+ * ============================================================================
+ * B5) KABUL SİMÜLATÖRÜ ("YA EVET DERSEM?")
+ * ============================================================================
+ */
+export function simulateAcceptance(result, selectedIds = null) {
+  if (!result || result.isEmpty) return [];
+  const activeFindings =
+    Array.isArray(selectedIds) && selectedIds.length > 0
+      ? result.findings.filter((f) => selectedIds.includes(f.id))
+      : result.findings;
+
+  const hasUnilateral = activeFindings.some((f) => f.category === 'unilateral');
+  const hasPenalty = activeFindings.some((f) => f.category === 'penalty');
+  const hasRenewal = activeFindings.some((f) => f.category === 'renewal');
+  const hasPrivacy = activeFindings.some((f) => f.category === 'privacy');
+
+  const month1Points = [];
+  if (result.moneyAndDates?.monthlyCost) {
+    month1Points.push(`Düzenli ödeme başlar: ${result.moneyAndDates.monthlyCost}.`);
+  }
+  if (hasPrivacy) {
+    month1Points.push(
+      'Uygulama/kurum onayladığınız anda konum, rehber veya kullanım verilerinizi toplayıp iş ortaklarıyla paylaşmaya başlayabilir.'
+    );
+  }
+  if (month1Points.length === 0) {
+    month1Points.push(
+      'İlk ay mevcut sözleşme şartlarıyla standart kullanım başlar; seçili maddelerde ani ek yükümlülük görünmüyor.'
+    );
+  }
+
+  const month6Points = [];
+  if (hasUnilateral) {
+    const uni = activeFindings.find((f) => f.category === 'unilateral');
+    month6Points.push(uni.consequence);
+  }
+  if (hasPenalty) {
+    const pen = activeFindings.find((f) => f.category === 'penalty');
+    month6Points.push(`6. ayda çıkmak isterseniz: ${pen.consequence}`);
+  }
+  if (month6Points.length === 0) {
+    month6Points.push(
+      'Süreç ortasında tek taraflı fiyat artışı veya ağır cezai şart riski seçili maddelerde tespit edilmedi.'
+    );
+  }
+
+  const exitPoints = [];
+  if (hasRenewal) {
+    const ren = activeFindings.find((f) => f.category === 'renewal');
+    exitPoints.push(ren.consequence);
+  }
+  if (hasPrivacy && activeFindings.some((f) => /saklan|anonimleştir/i.test(f.originalSentence))) {
+    exitPoints.push(
+      'Hesabınızı kapatsanız dahi anonimleştirilmiş verileriniz süresiz olarak sistemde tutulmaya devam edebilir.'
+    );
+  }
+  if (result.cancellationWindow?.lastCancelDateFormatted) {
+    exitPoints.push(
+      `Tahmini son iptal bildirimi tarihi: ${result.cancellationWindow.lastCancelDateFormatted}.`
+    );
+  }
+  if (exitPoints.length === 0) {
+    exitPoints.push(
+      'Çıkış veya iptal anında ekstra otomatik yenileme tuzağı görünmüyor; yazılı iptal teyidi almanız yeterlidir.'
+    );
+  }
+
+  return [
+    {
+      stage: '1. Ay',
+      title: 'İmza & Başlangıç Anı',
+      severity: hasPrivacy ? 'high' : 'neutral',
+      points: month1Points,
+    },
+    {
+      stage: '6. Ay',
+      title: 'Süreç İçi Değişiklik & Erken Çıkış',
+      severity: hasPenalty || hasUnilateral ? 'high' : 'neutral',
+      points: month6Points,
+    },
+    {
+      stage: 'Çıkış / İptal',
+      title: 'Dönem Sonu & Yenileme Anı',
+      severity: hasRenewal ? 'medium' : 'safe',
+      points: exitPoints,
+    },
+  ];
+}
 
 function buildProtectiveClauseInfo(clauseObj) {
   const s = clauseObj.text.toLocaleLowerCase('tr-TR');
@@ -793,6 +1187,7 @@ function buildProtectiveClauseInfo(clauseObj) {
     category: 'protective',
     categoryLabel: tag,
     severity: 'safe',
+    lineNumber: clauseObj.lineNumber,
     originalSentence: clauseObj.text,
     plainTurkish,
     consequence:
@@ -870,6 +1265,24 @@ const CONTRACT_TYPE_CONFIGS = {
       'Sipariş onayı ve fatura PDF dosyasını dijital olarak sakla.',
     ],
   },
+  work: {
+    id: 'work',
+    label: 'İş / Staj Sözleşmesi',
+    checklist: [
+      'Mesai dışı kişisel projelerin fikri mülkiyet devri dışında kaldığını yazılı eklet.',
+      'Rekabet yasağının süre ve kapsam sınırını (en fazla 6-12 ay) kontrol et.',
+      'Eğitim/burs tazminatı varsa yalnızca belgeli ve kalan süre oranında olmasını iste.',
+    ],
+  },
+  billing: {
+    id: 'billing',
+    label: 'Fatura & Kampanya Taahhüdü',
+    checklist: [
+      'İlk faturaya yansıyacak açılış/kurulum bedelini ve vergileri yazılı olarak sor.',
+      'İndirimli ilk aylardan sonra aylık tutarın kaça çıkacağını takvime not et.',
+      'Taahhüt bozulma bedelinin sadece aldığın indirim farkıyla sınırlı olduğunu doğrula.',
+    ],
+  },
   general: {
     id: 'general',
     label: 'Genel Sözleşme',
@@ -886,6 +1299,9 @@ export function detectContractType(text) {
   if (/(kira\s+sözleşmesi|kiralayan|kiracı|taşınmaz|depozito)/.test(s)) {
     return CONTRACT_TYPE_CONFIGS.rent;
   }
+  if (/(rekabet\s+yasağı|fikri\s+mülkiyet|staj\s+sözleşmesi|iş\s+ve\s+uzun\s+dönem\s+staj|çalışanın)/.test(s)) {
+    return CONTRACT_TYPE_CONFIGS.work;
+  }
   if (/(müfredat|kurs|eğitim\s+programı|devamsızlık|öğrenci)/.test(s)) {
     return CONTRACT_TYPE_CONFIGS.education;
   }
@@ -895,8 +1311,11 @@ export function detectContractType(text) {
   if (/(mesafeli\s+satış|açılmış\s+kutu|kargo|sipariş|alıcı|satıcı)/.test(s)) {
     return CONTRACT_TYPE_CONFIGS.ecommerce;
   }
+  if (/(ev\s+interneti|kampanya\s+bozulma|kurulum\s+bedeli|tarife\s+listesi|elektrik\s+fatura)/.test(s)) {
+    return CONTRACT_TYPE_CONFIGS.billing;
+  }
   if (
-    /(gizlilik\s+politikası|konum\s+verisi|rehber\s+erişimi|anonimleştirilerek|kişisel\s+verilerinizin)/.test(
+    /(gizlilik\s+politikası|konum\s+verisi|rehber\s+erişimi|anonimleştirilerek|kişisel\s+verilerinizin|yapay\s+zek[aâ]\s+modeller)/.test(
       s
     ) &&
     !/(aylık\s+(?:üyelik|abonelik|kira)|taahhüt)/.test(s)
@@ -909,11 +1328,6 @@ export function detectContractType(text) {
   return CONTRACT_TYPE_CONFIGS.general;
 }
 
-/**
- * ============================================================================
- * D) "METİNDE NE EKSİK?" (MUALLAK MADDE DEDEKTÖRÜ)
- * ============================================================================
- */
 export function detectMissingProtections(text, findings, ctx, contractType) {
   const s = (text || '').toLocaleLowerCase('tr-TR');
   const missing = [];
@@ -1168,6 +1582,7 @@ export function extractFinancialAndDateContext(text) {
     halfRemainingPenalty,
     noRefundDeposit,
     dates,
+    hasFinancialSignal,
     card: {
       monthlyCost: monthlyCostDisplay,
       extraFees: extraFeesDisplay,
@@ -1241,12 +1656,15 @@ function buildCounterpartyQuestions(findings, ctx) {
     }
   }
 
+  if (categoriesFound.has('jurisdiction') && questions.length < 3) {
+    questions.push(
+      'Uyuşmazlık halinde kendi yerleşim yerimdeki Tüketici Hakem Heyeti ve mahkemelerin yetkili olduğunu maddeye ekleyebilir miyiz?'
+    );
+  }
+
   return questions.slice(0, 3);
 }
 
-/**
- * Gizlilik / izin metinleri için 4'lü İzin Matrisi şeridi üretir.
- */
 function buildPermissionMatrix(findings, contractType) {
   const hasPrivacyFindings = findings.some((f) => f.category === 'privacy');
   if (contractType.id !== 'privacy' && !hasPrivacyFindings) return null;
@@ -1257,26 +1675,14 @@ function buildPermissionMatrix(findings, contractType) {
   };
 
   return [
-    {
-      id: 'location',
-      label: 'Konum',
-      findingId: findMatchId(/konum/i),
-    },
-    {
-      id: 'contacts',
-      label: 'Rehber',
-      findingId: findMatchId(/rehber/i),
-    },
+    { id: 'location', label: 'Konum', findingId: findMatchId(/konum/i) },
+    { id: 'contacts', label: 'Rehber', findingId: findMatchId(/rehber/i) },
     {
       id: 'ads',
       label: 'Reklam/Profilleme',
       findingId: findMatchId(/reklam|profilleme|pazarlama|üçüncü\s+taraf|iş\s+ortakları/i),
     },
-    {
-      id: 'retention',
-      label: 'Saklama',
-      findingId: findMatchId(/saklan|anonimleştir|hesabını\s+sil/i),
-    },
+    { id: 'retention', label: 'Saklama', findingId: findMatchId(/saklan|anonimleştir|hesabını\s+sil/i) },
   ];
 }
 
@@ -1285,15 +1691,30 @@ function buildPermissionMatrix(findings, contractType) {
  * ANA ANALİZ FONKSİYONU
  * ============================================================================
  */
-export function analyzeContract(rawText) {
+export function analyzeContract(
+  rawText,
+  customRulePack = BUILTIN_RULE_PACK,
+  domainProfileId = 'contract_rent'
+) {
+  const domainProfile = getDomainProfile(domainProfileId);
   const text = (rawText || '').trim();
   if (!text) {
     return {
       isEmpty: true,
+      domainProfile,
       findings: [],
       protectiveClauses: [],
+      vagueExpressions: [],
+      forensics: {
+        contradictions: [],
+        obligationBalance: analyzeObligationBalance(''),
+        hiddenFeeSignals: [],
+      },
       highlights: [],
       permissionMatrix: null,
+      cookiePrivacyBreakdown: null,
+      cancellationWindow: null,
+      trapScore: { score: 0, level: 'safe', label: 'Güvenli', breakdown: [] },
       redCount: 0,
       yellowCount: 0,
       overallRisk: 'low',
@@ -1305,8 +1726,10 @@ export function analyzeContract(rawText) {
         cancelDeadline: null,
         commitmentEnd: null,
       },
+      financialContext: null,
       questions: [],
       sentenceCount: 0,
+      rulePackVersion: customRulePack?.version || BUILTIN_RULE_PACK.version,
     };
   }
 
@@ -1316,6 +1739,10 @@ export function analyzeContract(rawText) {
   const findings = [];
   const protectiveClauses = [];
   const highlights = [];
+
+  const customKeywords = Array.isArray(customRulePack?.customRiskKeywords)
+    ? customRulePack.customRiskKeywords
+    : [];
 
   sentences.forEach((rawSentenceObj, sIdx) => {
     if (isStandaloneHeading(rawSentenceObj.text)) return;
@@ -1332,6 +1759,41 @@ export function analyzeContract(rawText) {
       const { polarity } = evaluateClausePolarity(cText);
       let highestSeverityForClause = null;
       let primaryFindingId = null;
+      const matchedCategoriesInClause = new Set();
+
+      const pushFinding = (rule, evaluated, matchedTerms, findingId) => {
+        const findingObj = {
+          id: findingId,
+          category: rule.category,
+          categoryLabel: RISK_CATEGORIES[rule.category].label,
+          severity: evaluated.severity,
+          polarity: 'risky',
+          lineNumber: clauseObj.lineNumber,
+          originalSentence: cText,
+          plainTurkish: evaluated.plainTurkish,
+          consequence: evaluated.consequence,
+          counterProposal: evaluated.counterProposal,
+          suggestedQuestion: evaluated.suggestedQuestion,
+          triggerReason: {
+            ruleLabel: rule.ruleLabel,
+            matchedTerms,
+            summary:
+              matchedTerms.length > 0
+                ? `Tetiklenen ifadeler: ${matchedTerms.map((t) => `"${t}"`).join(', ')}`
+                : `${rule.ruleLabel} ile eşleşti.`,
+          },
+          start: clauseObj.start,
+          end: clauseObj.end,
+        };
+        findingObj.negotiationTiers = buildNegotiationTiers(findingObj);
+        findings.push(findingObj);
+        matchedCategoriesInClause.add(rule.category);
+
+        if (evaluated.severity === 'high' || !highestSeverityForClause) {
+          highestSeverityForClause = evaluated.severity;
+          primaryFindingId = findingId;
+        }
+      };
 
       if (polarity === 'risky') {
         for (const rule of RISK_RULES) {
@@ -1340,34 +1802,27 @@ export function analyzeContract(rawText) {
 
           const evaluated = rule.evaluate(cText, ctx);
           const matchedTerms = extractMatchedKeywords(cText, rule.keywordExtractor);
-          const findingId = `${rule.id}_${sIdx}_${cIdx}`;
+          pushFinding(rule, evaluated, matchedTerms, `${rule.id}_${sIdx}_${cIdx}`);
+        }
 
-          findings.push({
-            id: findingId,
-            category: rule.category,
-            categoryLabel: RISK_CATEGORIES[rule.category].label,
-            severity: evaluated.severity,
-            polarity: 'risky',
-            originalSentence: cText,
-            plainTurkish: evaluated.plainTurkish,
-            consequence: evaluated.consequence,
-            counterProposal: evaluated.counterProposal,
-            triggerReason: {
-              ruleLabel: rule.ruleLabel,
-              matchedTerms,
-              summary:
-                matchedTerms.length > 0
-                  ? `Tetiklenen ifadeler: ${matchedTerms.map((t) => `"${t}"`).join(', ')}`
-                  : `${rule.ruleLabel} ile eşleşti.`,
-            },
-            start: clauseObj.start,
-            end: clauseObj.end,
-          });
+        for (const rule of DOMAIN_EXTRA_RULES) {
+          if (matchedCategoriesInClause.has(rule.category)) continue;
+          if (!rule.pattern.test(cText)) continue;
+          if (isNegatedForCategory(cText, rule.category)) continue;
 
-          if (evaluated.severity === 'high' || !highestSeverityForClause) {
-            highestSeverityForClause = evaluated.severity;
-            primaryFindingId = findingId;
-          }
+          const evaluated = rule.evaluate(cText, ctx);
+          const matchedTerms = extractMatchedKeywords(cText, rule.keywordExtractor);
+          pushFinding(rule, evaluated, matchedTerms, `${rule.id}_${sIdx}_${cIdx}`);
+        }
+
+        for (const rule of MULTILINGUAL_RISK_RULES) {
+          if (matchedCategoriesInClause.has(rule.category)) continue;
+          if (!rule.pattern.test(cText)) continue;
+          if (isEnglishNegated(cText)) continue;
+
+          const evaluated = rule.evaluate(cText, ctx);
+          const matchedTerms = extractMatchedKeywords(cText, rule.keywordExtractor);
+          pushFinding(rule, evaluated, matchedTerms, `${rule.id}_${sIdx}_${cIdx}`);
         }
       } else if (polarity === 'protective') {
         const protectiveItem = buildProtectiveClauseInfo(clauseObj);
@@ -1376,10 +1831,47 @@ export function analyzeContract(rawText) {
         primaryFindingId = protectiveItem.id;
       }
 
+      // Kullanıcı özel yerel kural paketi anahtar kelimeleri
+      if (customKeywords.length > 0 && polarity !== 'protective') {
+        const cLower = cText.toLocaleLowerCase('tr-TR');
+        customKeywords.forEach((ck, kIdx) => {
+          if (cLower.includes(ck.phrase.toLocaleLowerCase('tr-TR'))) {
+            const findingId = `custom_${kIdx}_${sIdx}_${cIdx}`;
+            const customFinding = {
+              id: findingId,
+              category: ck.category,
+              categoryLabel: RISK_CATEGORIES[ck.category]?.label || 'Özel Kural',
+              severity: ck.severity,
+              polarity: 'risky',
+              lineNumber: clauseObj.lineNumber,
+              originalSentence: cText,
+              plainTurkish: ck.explanation,
+              consequence: 'Yerel özel kural paketinizdeki riskli ifade bu maddede tespit edildi.',
+              counterProposal: 'Bu maddenin açık ve karşılıklı sınırlarla yeniden düzenlenmesini isteyin.',
+              suggestedQuestion: `"${ck.phrase}" ifadesinin kapsamını netleştirebilir miyiz?`,
+              triggerReason: {
+                ruleLabel: 'Yerel Özel Kural Paketi',
+                matchedTerms: [ck.phrase],
+                summary: `Özel kural eşleşmesi: "${ck.phrase}"`,
+              },
+              start: clauseObj.start,
+              end: clauseObj.end,
+            };
+            customFinding.negotiationTiers = buildNegotiationTiers(customFinding);
+            findings.push(customFinding);
+            if (!highestSeverityForClause || ck.severity === 'high') {
+              highestSeverityForClause = ck.severity;
+              primaryFindingId = findingId;
+            }
+          }
+        });
+      }
+
       if (highestSeverityForClause) {
         highlights.push({
           start: clauseObj.start,
           end: clauseObj.end,
+          lineNumber: clauseObj.lineNumber,
           severity: highestSeverityForClause,
           findingId: primaryFindingId,
         });
@@ -1391,6 +1883,14 @@ export function analyzeContract(rawText) {
     if (a.severity === b.severity) return a.start - b.start;
     return a.severity === 'high' ? -1 : 1;
   });
+
+  const vagueExpressions = detectVagueExpressions(rawText, sentences);
+  const trapScore = computeHiddenTrapScore(findings, vagueExpressions, ctx, domainProfile.weights);
+  const forensics = {
+    contradictions: detectContradictions(rawText, sentences),
+    obligationBalance: analyzeObligationBalance(rawText),
+    hiddenFeeSignals: detectHiddenFeesAndLegalSignals(rawText),
+  };
 
   const redCount = findings.filter((f) => f.severity === 'high').length;
   const yellowCount = findings.filter((f) => f.severity === 'medium').length;
@@ -1405,29 +1905,73 @@ export function analyzeContract(rawText) {
   const questions = buildCounterpartyQuestions(findings, ctx);
   const missingProtections = detectMissingProtections(rawText, findings, ctx, contractType);
   const permissionMatrix = buildPermissionMatrix(findings, contractType);
+  const cookiePrivacyBreakdown = buildCookiePrivacyBreakdown(rawText, findings, protectiveClauses);
+
+  const cancellationWindow =
+    ctx.hasFinancialSignal || ctx.noticeDays || ctx.noticeHours || ctx.commitmentMonths
+      ? calculateCancellationWindow({
+          startDateStr: ctx.dates[0] || null,
+          commitmentMonths: ctx.commitmentMonths,
+          noticeDays: ctx.noticeDays,
+          noticeHours: ctx.noticeHours,
+          contractTypeId: contractType.id,
+        })
+      : null;
+
+  const impactSummary = computeImpactSummaryStrip(findings, vagueExpressions, trapScore, ctx);
 
   return {
     isEmpty: false,
+    domainProfile,
     findings,
     protectiveClauses,
+    vagueExpressions,
+    forensics,
     highlights,
     permissionMatrix,
+    cookiePrivacyBreakdown,
+    cancellationWindow,
+    impactSummary,
+    trapScore,
     redCount,
     yellowCount,
     overallRisk,
     contractType,
     missingProtections,
     moneyAndDates: ctx.card,
+    financialContext: {
+      monthlyAmount: ctx.monthlyAmount,
+      annualAmount: ctx.annualAmount,
+      commitmentMonths: ctx.commitmentMonths,
+      noticeDays: ctx.noticeDays,
+      noticeHours: ctx.noticeHours,
+      firstDate: ctx.dates[0] || null,
+    },
     questions,
     sentenceCount: sentences.length,
+    rulePackVersion: customRulePack?.version || BUILTIN_RULE_PACK.version,
   };
 }
 
 /**
  * ============================================================================
- * F) ESKİ / YENİ KARŞILAŞTIR (DIFF MODU)
+ * F) İKİ METİN ARASI "SERTLEŞME FARKI" (DIFF MODU)
  * ============================================================================
  */
+function classifyHardeningType(finding) {
+  if (finding.category === 'penalty') return { key: 'ucretCezaArtiran', label: 'Ücret / Ceza Artıran' };
+  if (finding.category === 'renewal') return { key: 'sureUzatan', label: 'Süre Uzatan' };
+  if (
+    finding.category === 'unilateral' &&
+    /(?:^|[^\p{L}])(ücret\p{L}*|fiyat\p{L}*|kira\p{L}*|zam\p{L}*|tarife\p{L}*)/iu.test(
+      finding.originalSentence
+    )
+  ) {
+    return { key: 'ucretCezaArtiran', label: 'Ücret / Ceza Artıran' };
+  }
+  return { key: 'hakDaraltan', label: 'Hak Daraltan' };
+}
+
 export function compareContractVersions(oldText, newText) {
   const oldRes = analyzeContract(oldText);
   const newRes = analyzeContract(newText);
@@ -1438,15 +1982,67 @@ export function compareContractVersions(oldText, newText) {
       .replace(/[^\p{L}\p{N}]+/gu, ' ')
       .trim();
 
-  const oldSet = new Set(oldRes.findings.map((f) => `${f.category}::${normalize(f.originalSentence)}`));
-  const newSet = new Set(newRes.findings.map((f) => `${f.category}::${normalize(f.originalSentence)}`));
-
-  const newlyAddedRisks = newRes.findings.filter(
-    (f) => !oldSet.has(`${f.category}::${normalize(f.originalSentence)}`)
+  const oldSet = new Set(
+    oldRes.findings.map((f) => `${f.category}::${normalize(f.originalSentence)}`)
   );
+  const newSet = new Set(
+    newRes.findings.map((f) => `${f.category}::${normalize(f.originalSentence)}`)
+  );
+
+  const newlyAddedRisks = newRes.findings
+    .filter((f) => !oldSet.has(`${f.category}::${normalize(f.originalSentence)}`))
+    .map((f) => ({
+      ...f,
+      hardening: classifyHardeningType(f),
+    }));
+
   const removedRisks = oldRes.findings.filter(
     (f) => !newSet.has(`${f.category}::${normalize(f.originalSentence)}`)
   );
+
+  // Tutar / süre / ihbar sertleşmeleri
+  const numericShifts = [];
+  const oldAmt = oldRes.financialContext?.monthlyAmount;
+  const newAmt = newRes.financialContext?.monthlyAmount;
+  if (oldAmt && newAmt && newAmt > oldAmt) {
+    numericShifts.push({
+      type: 'ucretCezaArtiran',
+      label: 'Ücret / Ceza Artıran',
+      detail: `Aylık tutar ${formatTRY(oldAmt)} → ${formatTRY(newAmt)} (+${formatTRY(
+        newAmt - oldAmt
+      )}) yükselmiş.`,
+    });
+  }
+
+  const oldCommit = oldRes.financialContext?.commitmentMonths;
+  const newCommit = newRes.financialContext?.commitmentMonths;
+  if (oldCommit && newCommit && newCommit > oldCommit) {
+    numericShifts.push({
+      type: 'sureUzatan',
+      label: 'Süre Uzatan',
+      detail: `Taahhüt/süre ${oldCommit} ay → ${newCommit} aya uzatılmış.`,
+    });
+  }
+
+  const oldNotice = oldRes.financialContext?.noticeDays;
+  const newNotice = newRes.financialContext?.noticeDays;
+  if (oldNotice && newNotice && newNotice > oldNotice) {
+    numericShifts.push({
+      type: 'sureUzatan',
+      label: 'Süre Uzatan',
+      detail: `İptal ihbar süresi ${oldNotice} gün → ${newNotice} güne çıkarılmış.`,
+    });
+  }
+
+  const hardeningCounts = {
+    hakDaraltan: newlyAddedRisks.filter((r) => r.hardening.key === 'hakDaraltan').length,
+    sureUzatan:
+      newlyAddedRisks.filter((r) => r.hardening.key === 'sureUzatan').length +
+      numericShifts.filter((s) => s.type === 'sureUzatan').length,
+    ucretCezaArtiran:
+      newlyAddedRisks.filter((r) => r.hardening.key === 'ucretCezaArtiran').length +
+      numericShifts.filter((s) => s.type === 'ucretCezaArtiran').length,
+  };
 
   return {
     oldRed: oldRes.redCount,
@@ -1455,8 +2051,34 @@ export function compareContractVersions(oldText, newText) {
     oldYellow: oldRes.yellowCount,
     newYellow: newRes.yellowCount,
     yellowDelta: newRes.yellowCount - oldRes.yellowCount,
+    oldScore: oldRes.trapScore.score,
+    newScore: newRes.trapScore.score,
+    scoreDelta: newRes.trapScore.score - oldRes.trapScore.score,
     newlyAddedRisks,
     removedRisks,
+    numericShifts,
+    hardeningCounts,
+  };
+}
+
+/**
+ * ============================================================================
+ * G) KARŞILAŞTIRMALI TEKLİF KARTI (TEKLİF A vs TEKLİF B)
+ * ============================================================================
+ */
+export function compareTwoOffers(textA, textB, labelA = 'Teklif A', labelB = 'Teklif B') {
+  const resA = analyzeContract(textA);
+  const resB = analyzeContract(textB);
+
+  let recommended = 'tie';
+  if (resA.trapScore.score < resB.trapScore.score) recommended = 'A';
+  else if (resB.trapScore.score < resA.trapScore.score) recommended = 'B';
+
+  return {
+    offerA: { label: labelA, result: resA },
+    offerB: { label: labelB, result: resB },
+    recommended,
+    scoreDiff: Math.abs(resA.trapScore.score - resB.trapScore.score),
   };
 }
 
@@ -1469,12 +2091,14 @@ export function formatReportText(result) {
   const riskLabelMap = { high: 'YÜKSEK RİSK', medium: 'ORTA RİSK', low: 'DÜŞÜK RİSK' };
   const lines = [
     '========================================',
-    'SÖZLÜKKALKANI — SÖZLEŞME ÖN KONTROL RAPORU',
+    'LEXDETECTORS — SÖZLEŞME ÖN KONTROL RAPORU',
     '========================================',
     `Sözleşme Türü       : ${result.contractType?.label || 'Genel Sözleşme'}`,
+    `Gizli Tuzak Skoru   : ${result.trapScore?.score ?? 0} / 100 (${result.trapScore?.label || 'Güvenli'})`,
     `Genel Risk Seviyesi : ${riskLabelMap[result.overallRisk]}`,
     `Kırmızı Maddeler    : ${result.redCount}`,
     `Sarı Maddeler       : ${result.yellowCount}`,
+    `Muallak İfadeler    : ${result.vagueExpressions?.length || 0}`,
     `Koruyucu Maddeler   : ${result.protectiveClauses?.length || 0}`,
     '',
     '--- PARA & TARİH ÖZETİ ---',
@@ -1491,10 +2115,11 @@ export function formatReportText(result) {
   } else {
     result.findings.forEach((f, i) => {
       const badge = f.severity === 'high' ? '[KIRMIZI - YÜKSEK RİSK]' : '[SARI - DİKKAT]';
-      lines.push(`${i + 1}. ${badge} ${f.categoryLabel}`);
+      lines.push(`${i + 1}. ${badge} ${f.categoryLabel} (Satır #${f.lineNumber || 1})`);
       lines.push(`   Alıntı: "${f.originalSentence}"`);
-      lines.push(`   Sade Türkçesi: ${f.plainTurkish}`);
+      lines.push(`   Ne anlama geliyor?: ${f.plainTurkish}`);
       lines.push(`   Kabul edersem ne olur?: ${f.consequence}`);
+      if (f.counterProposal) lines.push(`   Karşı Öneri: ${f.counterProposal}`);
       lines.push('');
     });
   }
@@ -1511,7 +2136,9 @@ export function formatReportText(result) {
     lines.push('');
   }
 
-  lines.push('Not: Hukuki danışmanlık değildir; avukatın yerini almaz. İmza öncesi ön kontrol aracıdır.');
+  lines.push(
+    'Not: Hukuki danışmanlık değildir; avukatın yerini almaz. LexDetectors (SözlükKalkanı Kural Motoru) ön kontrol aracıdır.'
+  );
   return lines.join('\n');
 }
 
@@ -1523,12 +2150,14 @@ export function formatMarkdownReport(result) {
 
   const riskLabelMap = { high: '🔴 Yüksek Risk', medium: '🟡 Orta Risk', low: '🟢 Düşük Risk' };
   const lines = [
-    '# SözlükKalkanı — Sözleşme Ön Kontrol Raporu',
+    '# LexDetectors — Sözleşme Ön Kontrol Raporu',
     '',
     `- **Sözleşme Türü:** ${result.contractType?.label || 'Genel Sözleşme'}`,
+    `- **Gizli Tuzak Skoru:** ${result.trapScore?.score ?? 0}/100 (${result.trapScore?.label || 'Güvenli'})`,
     `- **Genel Risk Seviyesi:** ${riskLabelMap[result.overallRisk]}`,
     `- **Kırmızı Madde:** ${result.redCount}`,
     `- **Sarı Madde:** ${result.yellowCount}`,
+    `- **Muallak İfade:** ${result.vagueExpressions?.length || 0}`,
     `- **Koruyucu Madde:** ${result.protectiveClauses?.length || 0}`,
     '',
     '## Para & Tarih Özeti',
@@ -1549,10 +2178,11 @@ export function formatMarkdownReport(result) {
   } else {
     result.findings.forEach((f, i) => {
       const icon = f.severity === 'high' ? '🔴 Yüksek Risk' : '🟡 Dikkat / Uyarı';
-      lines.push(`### ${i + 1}. ${f.categoryLabel} (${icon})`);
+      lines.push(`### ${i + 1}. ${f.categoryLabel} (${icon} · Satır #${f.lineNumber || 1})`);
       lines.push(`> "${f.originalSentence}"`, '');
-      lines.push(`- **Sade Türkçesi:** ${f.plainTurkish}`);
+      lines.push(`- **Ne anlama geliyor?:** ${f.plainTurkish}`);
       lines.push(`- **Bunu kabul edersem ne olur?:** ${f.consequence}`);
+      if (f.counterProposal) lines.push(`- **Karşı Öneri:** ${f.counterProposal}`);
       if (f.triggerReason?.summary) lines.push(`- **Neden?:** ${f.triggerReason.summary}`);
       lines.push('');
     });
@@ -1572,18 +2202,84 @@ export function formatMarkdownReport(result) {
 
   lines.push(
     '---',
-    '*Not: Hukuki danışmanlık değildir; avukatın yerini almaz. İmza öncesi gözden kaçabilecek riskleri fark ettiren bir ön kontrol aracıdır.*'
+    '*Not: Hukuki danışmanlık değildir; avukatın yerini almaz. LexDetectors (SözlükKalkanı Kural Motoru) ile imza öncesi ön kontrol aracıdır.*'
   );
   return lines.join('\n');
 }
 
 /**
- * Gelişmiş "İtiraz / Revize E-postası Taslağı" (format: 'email' | 'whatsapp')
+ * Canlı "Bunu Kabul Edersem Ne Olur?" 3'lü Etki Özet Şeridi
+ * 1) 1. Yıl Toplam Çıkış
+ * 2) En Kötü Senaryo (Ceza + Depozito)
+ * 3) Gizli Maliyet / Tuzak Oranı
  */
-export function formatRevisionEmail(result, format = 'email') {
-  if (!result || result.isEmpty || result.findings.length === 0) return '';
+export function computeImpactSummaryStrip(findings, vagueExpressions, trapScore, ctx) {
+  // 1. Yıl Toplam Çıkış
+  let year1Val = 'Doğrudan ücret yok';
+  let year1Sub = ctx.hasFinancialSignal ? 'Tutar belirtilmemiş' : 'Veri / izin maliyeti';
+  if (ctx.monthlyAmount) {
+    const months = ctx.commitmentMonths ? Math.min(12, ctx.commitmentMonths) : 12;
+    year1Val = formatTRY(ctx.monthlyAmount * months);
+    year1Sub = `${formatTRY(ctx.monthlyAmount)} × ${months} ay`;
+  } else if (ctx.annualAmount) {
+    year1Val = formatTRY(ctx.annualAmount);
+    year1Sub = 'Yıllık sabit bedel';
+  }
+
+  // 2. En Kötü Senaryo (Ceza + Depozito)
+  let worstVal = 'Ek ceza yok';
+  let worstSub = 'Belirgin mali ceza tespit edilmedi';
+  const hasPrivacyRisk = findings.some((f) => f.category === 'privacy');
+  const hasUnilateralRisk = findings.some((f) => f.category === 'unilateral');
+
+  if (ctx.penaltyMonths && ctx.monthlyAmount) {
+    const penTotal = formatTRY(ctx.penaltyMonths * ctx.monthlyAmount);
+    worstVal = ctx.noRefundDeposit ? `${penTotal} + Depozito` : penTotal;
+    worstSub = `${ctx.penaltyMonths} aylık cezai şart${ctx.noRefundDeposit ? ' + iade yok' : ''}`;
+  } else if (ctx.halfRemainingPenalty && ctx.monthlyAmount && ctx.commitmentMonths) {
+    const est = formatTRY((ctx.monthlyAmount * ctx.commitmentMonths) / 2);
+    worstVal = `Maks. ${est}`;
+    worstSub = 'Kalan ayların yarısı cayma bedeli';
+  } else if (ctx.remainingMonthsPenalty && ctx.monthlyAmount && ctx.commitmentMonths) {
+    const est = formatTRY(ctx.monthlyAmount * ctx.commitmentMonths);
+    worstVal = `Maks. ${est}`;
+    worstSub = 'Kalan tüm ayların tahsili';
+  } else if (ctx.noRefundDeposit) {
+    worstVal = 'Ödenen bedel yanar';
+    worstSub = 'Depozito / peşinat iade edilmez';
+  } else if (hasPrivacyRisk) {
+    worstVal = 'Süresiz veri paylaşımı';
+    worstSub = hasUnilateralRisk ? 'Tek taraflı şart değişikliği ile' : 'Üçüncü taraf aktarımı';
+  } else if (hasUnilateralRisk) {
+    worstVal = 'Sınırsız artış riski';
+    worstSub = 'Üst tavan belirtilmemiş';
+  }
+
+  // 3. Gizli Maliyet / Tuzak Oranı
+  const score = trapScore?.score ?? 0;
+  const trapRatioVal = `%${score} · ${trapScore?.label || 'Güvenli'}`;
+  const trapRatioSub = `${findings.length} riskli · ${vagueExpressions?.length || 0} muallak ifade`;
+
+  return {
+    year1Total: { label: '1. Yıl Toplam Çıkış', value: year1Val, sub: year1Sub },
+    worstCase: { label: 'En Kötü Senaryo (Ceza + Depozito)', value: worstVal, sub: worstSub },
+    trapRatio: { label: 'Gizli Maliyet / Tuzak Oranı', value: trapRatioVal, sub: trapRatioSub },
+  };
+}
+
+const LEGAL_DISCLAIMER = 'Hukuki danışmanlık değildir; avukatın yerini almaz.';
+
+/**
+ * Karşı Tarafa Mesaj Paketi — 3 Hazır Ton:
+ * 1) polite: Nazik Soru (WhatsApp / SMS)
+ * 2) formal: Resmi Revize Talebi (E-posta)
+ * 3) notice: İhtar / Noter Öncesi Özet
+ */
+export function formatMessagePack(result) {
+  if (!result || result.isEmpty || result.findings.length === 0) return [];
 
   const categories = [...new Set(result.findings.map((f) => f.categoryLabel))];
+  const docLabel = result.contractType?.label || 'Sözleşme';
   const summaryFacts = [];
   if (result.moneyAndDates?.monthlyCost) {
     summaryFacts.push(`Tutar: ${result.moneyAndDates.monthlyCost}`);
@@ -1594,9 +2290,9 @@ export function formatRevisionEmail(result, format = 'email') {
   if (result.moneyAndDates?.cancelDeadline) {
     summaryFacts.push(`İptal/İhbar: ${result.moneyAndDates.cancelDeadline}`);
   }
-
   const factLine = summaryFacts.length > 0 ? `(${summaryFacts.join(' | ')})` : '';
   const bulletLines = result.questions.map((q, idx) => `${idx + 1}. ${q}`);
+
   const isPrivacyDoc =
     result.contractType?.id === 'privacy' ||
     result.findings.some((f) => f.category === 'privacy');
@@ -1605,37 +2301,94 @@ export function formatRevisionEmail(result, format = 'email') {
     ? 'KVKK m. 7 ve m. 11 kapsamında; zorunlu olmayan veri işleme izni vermeden kullanım ve hesap kapatma halinde tüm kişisel verilerimin silme/anonimleştirme talebimin yazılı olarak teyit edilmesini rica ederim.'
     : null;
 
-  if (format === 'whatsapp') {
-    return [
-      `Merhaba, ilettiğiniz ${
-        result.contractType?.label?.toLocaleLowerCase('tr-TR') || 'sözleşme'
-      } taslağını inceledim ${factLine}.`.trim(),
-      'İmza öncesinde şu noktaları netleştirebilir miyiz?',
-      '',
-      ...bulletLines,
-      ...(kvkkLine ? ['', kvkkLine] : []),
-      '',
-      'Yazılı olarak teyit edebilirseniz memnuniyetle devam edebiliriz. Teşekkürler.',
-    ].join('\n');
-  }
-
-  return [
-    `Konu: ${result.contractType?.label || 'Sözleşme'} Taslağı Hakkında Revize Talebi (${categories.join(', ')})`,
-    '',
-    'Merhaba,',
-    '',
-    `Paylaştığınız ${
-      result.contractType?.label?.toLocaleLowerCase('tr-TR') || 'sözleşme'
-    } metnini inceledim${
-      factLine ? ` ${factLine}` : ''
-    }. İmza sürecini karşılıklı güvenceyle tamamlamak adına aşağıdaki maddelerin netleştirilmesini ve güncellenmesini rica ediyorum:`,
+  const politeText = [
+    `Merhaba, ilettiğiniz ${docLabel.toLocaleLowerCase('tr-TR')} metnine hızlıca göz attım ${factLine}.`.trim(),
+    'İmza atmadan önce şu birkaç noktayı netleştirebilir miyiz?',
     '',
     ...bulletLines,
     ...(kvkkLine ? ['', kvkkLine] : []),
     '',
-    'Bu konularda yazılı mutabakat sağlamamız halinde imza sürecine memnuniyetle devam edebiliriz.',
+    'Kısaca yazılı teyit edebilirseniz memnuniyetle devam edebiliriz, teşekkürler.',
+    '',
+    `Not: ${LEGAL_DISCLAIMER}`,
+  ].join('\n');
+
+  const formalText = [
+    `Konu: ${docLabel} Taslağı Hakkında Revize Talebi (${categories.join(', ')})`,
+    '',
+    'Merhaba,',
+    '',
+    `Paylaştığınız ${docLabel.toLocaleLowerCase('tr-TR')} taslağını inceledim${
+      factLine ? ` ${factLine}` : ''
+    }. Sözleşmenin her iki taraf için de dengeli ve öngörülebilir olması adına aşağıdaki maddelerin revize edilmesini rica ederim:`,
+    '',
+    ...bulletLines,
+    ...(kvkkLine ? ['', kvkkLine] : []),
+    '',
+    'Güncellenmiş metni iletmeniz halinde imza sürecini memnuniyetle tamamlayabiliriz.',
     '',
     'İyi çalışmalar dilerim,',
     '[Adınız Soyadınız]',
+    '',
+    '---',
+    `Not: ${LEGAL_DISCLAIMER}`,
   ].join('\n');
+
+  const clauseSummaryLines = result.findings.slice(0, 4).map(
+    (f, idx) =>
+      `${idx + 1}. [Satır #${f.lineNumber || 1} — ${f.categoryLabel}]: ${f.plainTurkish}${
+        f.counterProposal ? ` (Talep edilen revize: ${f.counterProposal})` : ''
+      }`
+  );
+
+  const noticeText = [
+    `KONU: ${docLabel.toLocaleUpperCase('tr-TR')} — İMZA ÖNCESİ İTİRAZ VE YAZILI KAYIT ÖZETİ`,
+    `Tarih: ${new Date().toLocaleDateString('tr-TR')}`,
+    '',
+    `Tarafıma sunulan ${docLabel.toLocaleLowerCase('tr-TR')} metninde aşağıdaki tek taraflı ve ağırlaştırıcı hükümler tespit edilmiştir${
+      factLine ? ` ${factLine}` : ''
+    }:`,
+    '',
+    ...clauseSummaryLines,
+    ...(kvkkLine ? ['', kvkkLine] : []),
+    '',
+    'Yukarıda belirtilen maddeler yazılı olarak düzeltilmediği sürece ilgili hükümlere muvafakat etmediğimi bildirir, 7 iş günü içinde yazılı dönüş yapılmasını talep ederim.',
+    '',
+    'Ad Soyad / İmza: [Adınız Soyadınız]',
+    '',
+    '---',
+    `Not: ${LEGAL_DISCLAIMER}`,
+  ].join('\n');
+
+  return [
+    {
+      id: 'polite',
+      title: 'Nazik Soru',
+      channel: 'WhatsApp / SMS',
+      text: politeText,
+    },
+    {
+      id: 'formal',
+      title: 'Resmi Revize Talebi',
+      channel: 'E-posta',
+      text: formalText,
+    },
+    {
+      id: 'notice',
+      title: 'İhtar / Noter Öncesi Özet',
+      channel: 'Resmi Kayıt',
+      text: noticeText,
+    },
+  ];
+}
+
+/**
+ * Tek Tıkla İtiraz / Revize Taslağı (geriye dönük uyumlu: 'email' | 'whatsapp' | 'notice')
+ */
+export function formatRevisionEmail(result, format = 'email') {
+  const pack = formatMessagePack(result);
+  if (pack.length === 0) return '';
+  if (format === 'whatsapp' || format === 'polite') return pack[0].text;
+  if (format === 'notice') return pack[2].text;
+  return pack[1].text;
 }
