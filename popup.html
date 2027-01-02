@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <style>
+    body {
+      width: 260px;
+      margin: 0;
+      padding: 14px;
+      background: #0e1117;
+      color: #e2e8f0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    .head {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      margin-bottom: 12px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid #243042;
+    }
+    .head svg { width: 26px; height: 26px; flex-shrink: 0; }
+    .title { font-size: 14px; font-weight: 600; color: #f8fafc; }
+    .sub { font-size: 10.5px; color: #8b95a5; }
+    .site {
+      font-size: 11px;
+      color: #94a3b8;
+      margin-bottom: 10px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    label {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    .actions {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      margin-top: 12px;
+    }
+    .btn-primary {
+      width: 100%;
+      background: #2b6cb0;
+      color: #f8fafc;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-primary:hover { opacity: 0.92; }
+    .btn-ghost {
+      width: 100%;
+      background: #151b24;
+      color: #e2e8f0;
+      border: 1px solid #243042;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .btn-ghost:hover { background: #1c2534; border-color: #3a4a63; }
+    .hint {
+      margin-top: 10px;
+      font-size: 10.5px;
+      color: #64748b;
+      line-height: 1.4;
+    }
+  </style>
+</head>
+<body>
+  <div class="head">
+    <svg viewBox="0 0 48 48" fill="none" aria-hidden="true">
+      <rect x="4" y="4" width="40" height="40" rx="6" fill="#F1F5F9" />
+      <path d="M13 15.5V32.5H21.5" stroke="#0E1117" stroke-width="3.8" stroke-linecap="square" />
+      <path d="M25.5 15.5H29.2C33.4 15.5 36 18.6 36 24C36 29.4 33.4 32.5 29.2 32.5H25.5V15.5Z" stroke="#0E1117" stroke-width="3.3" />
+      <circle cx="30" cy="24" r="2.2" fill="#D97757" />
+    </svg>
+    <div>
+      <div class="title">LexDetectors</div>
+      <div class="sub">Yerel ön kontrol · v1.0</div>
+    </div>
+  </div>
+
+  <div class="site" id="siteHost">Aktif sekme kontrol ediliyor...</div>
+
+  <label>
+    <input type="checkbox" id="enabled" checked />
+    <span>Eklenti açık</span>
+  </label>
+
+  <div class="actions">
+    <button class="btn-primary" id="scanPage" type="button">Bu Sayfayı Tara</button>
+    <button class="btn-ghost" id="mute" type="button">Bu sitede sustur</button>
+  </div>
+
+  <div class="hint">
+    İpucu: Herhangi bir metni seçip sağ tıklayın → <strong>LexDetectors ile Tara</strong> veya <strong>Alt+L</strong> basın.
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
