@@ -1,4 +1,4 @@
-# SözlükKalkanı
+# Lex-Detectors
 
 **İmza atmadan önce neye onay verdiğini 3 saniyede gör.**
 
